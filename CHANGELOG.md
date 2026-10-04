@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 — 2026-10-04
 
 ### Changed
 - Require Zig 0.17.0 and update `vapoursynth-zig` to revision `b87ff61`.
@@ -24,6 +24,10 @@
   by-value `AVS_Value` trampoline are gone; `exports.def` too (x64
   exports are undecorated). Behavior is unchanged: Windows x64,
   AviSynth+ 3.6+ (interface V8, now checked explicitly at plugin init).
+
+### Fixed
+- Report version 0.5.0 in VapourSynth plugin metadata; the previous
+  hard-coded version still reported 0.3.1.
 
 ## 0.4.0 — 2026-07-16
 
