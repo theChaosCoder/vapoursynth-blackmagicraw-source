@@ -145,7 +145,7 @@ pub const Error = error{ CudaUnavailable, NoDevice, ContextFailed, CopyFailed, O
 
 pub const Context = struct {
     handle: CUcontext,
-    device_name: [256]u8 = [_]u8{0} ** 256,
+    device_name: [256]u8 = @splat(0),
 
     /// Create a context on device 0 and pop it off the current thread (the
     /// SDK re-pushes it on its own worker threads; we push explicitly for

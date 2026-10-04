@@ -31,16 +31,17 @@ for tool in 7z cpio tar; do
     command -v "$tool" >/dev/null || { echo "error: '$tool' is required" >&2; exit 1; }
 done
 
-MAC_ZIP="$SRC/Blackmagic_RAW_Macintosh_5.1.zip"
-LINUX_TAR="$SRC/Blackmagic_RAW_Linux_5.1.tar.tar"
-WIN_ZIP="$SRC/Blackmagic_RAW_Windows_5.1.zip"
+SDK_VERSION=6.0
+MAC_ZIP="$SRC/Blackmagic_RAW_Macintosh_$SDK_VERSION.zip"
+LINUX_TAR="$SRC/Blackmagic_RAW_Linux_$SDK_VERSION.tar.tar"
+WIN_ZIP="$SRC/Blackmagic_RAW_Windows_$SDK_VERSION.zip"
 [ -f "$MAC_ZIP" ] || { echo "error: $MAC_ZIP not found" >&2; exit 1; }
 [ -f "$LINUX_TAR" ] || { echo "error: $LINUX_TAR not found" >&2; exit 1; }
 [ -f "$WIN_ZIP" ] || { echo "error: $WIN_ZIP not found" >&2; exit 1; }
 
 # Authenticate the release inputs: everything extracted here ends up inside
 # the shipped wheels/zips, so a swapped or corrupted archive must not pass
-# silently. The manifest pins the exact SDK 5.1 downloads this repo builds
+# silently. The manifest pins the exact SDK 6.0 downloads this repo builds
 # against; BRAW_SDK_SKIP_VERIFY=1 bypasses it for other SDK versions.
 MANIFEST="$REPO/tools/sdk-manifest.sha256"
 if [ "${BRAW_SDK_SKIP_VERIFY:-0}" != "1" ]; then
@@ -68,10 +69,10 @@ else
     echo "== extracting developer SDK (from Mac package) =="
     (
         cd "$TMP"
-        7z x -y "$MAC_ZIP" "Blackmagic_RAW_5.1.dmg" >/dev/null
-        7z x -y "Blackmagic_RAW_5.1.dmg" "Blackmagic RAW/Install Blackmagic RAW 5.1.pkg" >/dev/null
+        7z x -y "$MAC_ZIP" "Blackmagic_RAW_$SDK_VERSION.dmg" >/dev/null
+        7z x -y "Blackmagic_RAW_$SDK_VERSION.dmg" "Blackmagic RAW/Install Blackmagic RAW $SDK_VERSION.pkg" >/dev/null
         mkdir -p pkg && cd pkg
-        7z x -y "../Blackmagic RAW/Install Blackmagic RAW 5.1.pkg" "BlackmagicRawSDK.pkg" >/dev/null
+        7z x -y "../Blackmagic RAW/Install Blackmagic RAW $SDK_VERSION.pkg" "BlackmagicRawSDK.pkg" >/dev/null
         mkdir -p payload && cd payload
         # Some directories in the archive are mode 0555; bsdtar defers
         # permissions until after extraction, GNU cpio does not.
@@ -92,10 +93,12 @@ else
         cd "$TMP"
         mkdir -p linux && cd linux
         tar xf "$LINUX_TAR"
-        tar xf "Blackmagic RAW/BlackmagicRAW_5.1.tar.gz"
+        tar xf "Blackmagic RAW/BlackmagicRAW_$SDK_VERSION.tar.gz"
     )
     mkdir -p "$OUT/braw/runtime"
-    cp -r "$TMP/linux/BlackmagicRAW/BlackmagicRawAPI" "$OUT/braw/runtime/linux-x86_64"
+    # SDK 6 installs the API beside the Player rather than at the archive
+    # root. These libraries no longer depend on the Player's bundled libc++.
+    cp -r "$TMP/linux/BlackmagicRAW/BlackmagicRAWPlayer/BlackmagicRawAPI" "$OUT/braw/runtime/linux-x86_64"
 
     echo "== extracting Windows runtime libraries (from MSI) =="
     # The MSI stores files under their File-table keys; the runtime DLLs of
@@ -105,7 +108,9 @@ else
         mkdir -p win && cd win
         7z x -y "$WIN_ZIP" >/dev/null
         mkdir -p ext && cd ext
-        7z x -y "../Install Blackmagic RAW 5.1.msi" >/dev/null 2>&1 || true
+        # SDK 6 ships separate x86 and ARM installers. Our Windows plugins
+        # target x86_64, so only extract the x86 runtime.
+        7z x -y "../Install Blackmagic RAW $SDK_VERSION x86.msi" >/dev/null 2>&1 || true
     )
     WIN_OUT="$OUT/braw/runtime/windows-x86_64"
     mkdir -p "$WIN_OUT"

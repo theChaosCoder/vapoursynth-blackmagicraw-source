@@ -1,4 +1,4 @@
-//! Hand-written binding to the Blackmagic RAW SDK 5.1 C++ COM-style API.
+//! Hand-written binding to the Blackmagic RAW SDK 6.0 C++ COM-style API.
 //!
 //! Ground truth: vendor/braw-sdk/Linux/BlackmagicRawAPI.h (Linux/macOS) and
 //! vendor/braw-sdk/Win/BlackmagicRawAPI.idl (Windows). Interfaces are
@@ -105,10 +105,10 @@ pub fn guid(comptime s: *const [36]u8) Guid {
 // ---------------------------------------------------------------------------
 
 pub const iid_factory = guid("78DEEB84-98C9-434A-B7E5-7AACC2988399");
-pub const iid_codec = guid("558ABA39-B344-4E9B-A484-116CF2A4B5C6");
+pub const iid_codec = guid("C25C15E2-D1D0-4743-9EA8-F21F69751AF3");
 pub const iid_configuration = guid("267E9866-FB40-4BFB-8BF8-96EA3F7DA36E");
 pub const iid_metadata_iterator = guid("F85AE78D-5DC2-40BC-8C1D-D0D805523ADA");
-pub const iid_clip_processing_attributes = guid("1F53C8AE-2295-4C8E-B17F-5931F4F146AC");
+pub const iid_clip_processing_attributes = guid("7E5806E1-40B3-4DAD-8D03-5E294E65AC61");
 pub const iid_frame_processing_attributes = guid("5F7C5C0F-7138-445A-9D0D-6111B6409D17");
 pub const iid_processed_image = guid("D87A0F72-A883-42BB-8488-0089411C5035");
 pub const iid_job = guid("34C05ACF-7118-45EA-8B71-887E0515395D");
@@ -118,7 +118,7 @@ pub const iid_clip_audio = guid("76D4ACED-E0D6-45BB-B547-56B7435B2A1D");
 pub const iid_frame = guid("A500B253-1808-4EF2-8692-D23C692404EA");
 pub const iid_frame_ex = guid("F8C6C374-D7FB-4BD3-AD0B-C533464FF450");
 pub const iid_clip = guid("A2910203-787B-4BF2-A374-B1A459E2D351");
-pub const iid_clip_ex = guid("D260C7D0-93BD-4D68-B600-93B4CAB7F870");
+pub const iid_clip_ex = guid("7DB60B13-6BB2-49DE-9A24-AA14A9F3CA6B");
 pub const iid_clip_resolutions = guid("C63C290F-525B-4EBE-AB56-87B010CACE19");
 
 // ---------------------------------------------------------------------------
@@ -403,10 +403,15 @@ pub const IBlackmagicRawFactory = extern struct {
         createClipGeometry: UnusedSlot,
     };
 
-    pub fn createCodec(self: *Self) ?*IBlackmagicRaw {
+    pub fn createCodec(self: *Self) error{ CodecFailed, UnsupportedRuntime }!*IBlackmagicRaw {
         var out: ?*IBlackmagicRaw = null;
-        if (self.v.createCodec(self, &out) != S_OK) return null;
-        return out;
+        if (self.v.createCodec(self, &out) != S_OK) return error.CodecFailed;
+        const codec = out orelse return error.CodecFailed;
+        defer release(codec);
+        // The factory IID is unchanged in SDK 6, but the codec vtable is
+        // not. Query the new interface before invoking any codec methods
+        // so an older runtime fails cleanly instead of calling wrong slots.
+        return queryInterface(codec, IBlackmagicRaw, &iid_codec) orelse error.UnsupportedRuntime;
     }
 };
 
@@ -432,6 +437,7 @@ pub const IBlackmagicRawPipelineDevice = extern struct {
         getInstructionSet: UnusedSlot,
         getIndex: UnusedSlot,
         getName: *const fn (*Self, *StringRaw) callconv(.c) HRESULT,
+        getUniqueIdentifier: UnusedSlot,
         getInterop: UnusedSlot,
         getPipeline: *const fn (*Self, *Pipeline, *?*anyopaque, *?*anyopaque) callconv(.c) HRESULT,
         getPipelineName: UnusedSlot,
@@ -448,6 +454,8 @@ pub const IBlackmagicRaw = extern struct {
         unknown: UnknownVt(),
         openClip: *const fn (*Self, StringRaw, *?*IBlackmagicRawClip) callconv(.c) HRESULT,
         openClipWithGeometry: UnusedSlot,
+        openClipFromFile: UnusedSlot,
+        openClipFromFileWithGeometry: UnusedSlot,
         setCallback: *const fn (*Self, *anyopaque) callconv(.c) HRESULT,
         preparePipeline: UnusedSlot,
         preparePipelineForDevice: UnusedSlot,
@@ -625,7 +633,9 @@ pub const IBlackmagicRawClip = extern struct {
         saveSidecarFile: UnusedSlot,
         reloadSidecarFile: UnusedSlot,
         createJobReadFrame: *const fn (*Self, u64, *?*IBlackmagicRawJob) callconv(.c) HRESULT,
+        createJobReadAudio: UnusedSlot,
         createJobTrim: UnusedSlot,
+        createJobTrimToFile: UnusedSlot,
         cloneWithGeometry: UnusedSlot,
     };
 };
@@ -638,6 +648,8 @@ pub const IBlackmagicRawClipEx = extern struct {
         getMaxBitStreamSizeBytes: *const fn (*Self, *u32) callconv(.c) HRESULT,
         getBitStreamSizeBytes: *const fn (*Self, u64, *u32) callconv(.c) HRESULT,
         createJobReadFrame: UnusedSlot,
+        createJobTrim: UnusedSlot,
+        createJobTrimToFile: UnusedSlot,
         queryTimecodeInfo: *const fn (*Self, *u32, *bool) callconv(.c) HRESULT,
     };
 };
@@ -657,7 +669,7 @@ pub const IBlackmagicRawClipResolutions = extern struct {
 
 // ---------------------------------------------------------------------------
 // IBlackmagicRawCallback — the one interface WE implement (see decoder.zig).
-// Vtable layout: IUnknown trio, the 8 callback methods in declaration order,
+// Vtable layout: IUnknown trio, the 9 callback methods in declaration order,
 // then on Linux/macOS two trailing virtual-destructor slots (Itanium ABI:
 // complete + deleting destructor). The SDK releases the callback via
 // Release() and never virtual-destructs it, but the slots must exist.
@@ -665,6 +677,7 @@ pub const IBlackmagicRawClipResolutions = extern struct {
 
 pub const CallbackMethods = extern struct {
     readComplete: *const fn (*anyopaque, *IBlackmagicRawJob, HRESULT, ?*IBlackmagicRawFrame) callconv(.c) void,
+    readAudioComplete: *const fn (*anyopaque, *IBlackmagicRawJob, HRESULT, ?*anyopaque) callconv(.c) void,
     decodeComplete: *const fn (*anyopaque, *IBlackmagicRawJob, HRESULT) callconv(.c) void,
     processComplete: *const fn (*anyopaque, *IBlackmagicRawJob, HRESULT, ?*IBlackmagicRawProcessedImage) callconv(.c) void,
     trimProgress: *const fn (*anyopaque, *IBlackmagicRawJob, f32) callconv(.c) void,
@@ -686,7 +699,7 @@ pub const CallbackVTable = if (is_windows) extern struct {
 
 comptime {
     const ptr = @sizeOf(usize);
-    const want: usize = if (is_windows) 11 else 13;
+    const want: usize = if (is_windows) 12 else 14;
     std.debug.assert(@sizeOf(CallbackVTable) == want * ptr);
     // Interface structs must be exactly one vtable pointer.
     std.debug.assert(@sizeOf(IBlackmagicRawClip) == ptr);
@@ -708,6 +721,6 @@ test "guid parsing matches header byte layout" {
 }
 
 test "fourcc enum values" {
-    try std.testing.expectEqual(@as(u32, 0x66756C6C), @intFromEnum(ResolutionScale.full));
-    try std.testing.expectEqual(@as(u32, 0x3136706C), @intFromEnum(ResourceFormat.rgb_u16_planar));
+    try std.testing.expectEqual(@as(u32, 0x66756C6C), @backingInt(ResolutionScale.full));
+    try std.testing.expectEqual(@as(u32, 0x3136706C), @backingInt(ResourceFormat.rgb_u16_planar));
 }

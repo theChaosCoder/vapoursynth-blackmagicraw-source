@@ -36,7 +36,7 @@
 class BmdMutex
 {
 public:
-	inline explicit BmdMutex() { pthread_mutex_init(&m_mutex, NULL); }
+	inline BmdMutex() { pthread_mutex_init(&m_mutex, NULL); }
 	inline ~BmdMutex() { pthread_mutex_destroy(&m_mutex); }
 	inline void lock() { pthread_mutex_lock(&m_mutex); }
 	inline void unlock() { pthread_mutex_unlock(&m_mutex); }
@@ -225,6 +225,37 @@ IBlackmagicRawFactory* CreateBlackmagicRawFactoryInstanceFromExeRelativePath (CF
 			CFRelease(loadPath);
 		if (executablePath != NULL)
 			CFRelease(executablePath);
+	}
+
+	if (gCreateBlackmagicRawFactoryInstance == NULL)
+		return NULL;
+
+	return gCreateBlackmagicRawFactoryInstance();
+}
+
+IBlackmagicRawFactory* CreateBlackmagicRawFactoryInstanceFromIdentifier (CFStringRef identifier)
+{
+	BmdScopedLock lock(gBlackmagicRawMutex);
+
+	if (gCreateBlackmagicRawFactoryInstance == NULL)
+	{
+		CFBundleRef mainBundle = CFBundleGetBundleWithIdentifier(identifier);
+		if (mainBundle != NULL)
+		{
+			CFRetain(mainBundle);
+			CFURLRef frameworksBundleURL = CFBundleCopyPrivateFrameworksURL(mainBundle);
+			if (frameworksBundleURL != NULL)
+			{
+				CFURLRef bundleURL = CFURLCreateCopyAppendingPathComponent(kCFAllocatorDefault, frameworksBundleURL, CFSTR(kBlackmagicRawAPI_FrameworkName), false);
+				CFRelease(frameworksBundleURL);
+				if (bundleURL != NULL)
+				{
+					TryLoadBlackmagicRawAPI(bundleURL);
+					CFRelease(bundleURL);
+				}
+			}
+			CFRelease(mainBundle);
+		}
 	}
 
 	if (gCreateBlackmagicRawFactoryInstance == NULL)

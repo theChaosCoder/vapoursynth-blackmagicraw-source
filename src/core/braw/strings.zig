@@ -76,7 +76,7 @@ const ole = if (is_windows) struct {
 /// and CFStringRef out-params yes; borrowed `const char*` on Linux no;
 /// callback arguments on any platform no).
 pub fn dupe(gpa: std.mem.Allocator, raw: api.StringRaw, take: bool) ![:0]u8 {
-    const r = raw orelse return try gpa.dupeZ(u8, "");
+    const r = raw orelse return try gpa.dupeSentinel(u8, "", 0);
     if (is_windows) {
         defer if (take) ole.SysFreeString(r);
         const len = ole.SysStringLen(r);
@@ -92,9 +92,9 @@ pub fn dupe(gpa: std.mem.Allocator, raw: api.StringRaw, take: bool) ![:0]u8 {
             return error.StringConversionFailed;
         }
         const n = std.mem.indexOfScalar(u8, buf, 0) orelse @as(usize, @intCast(max - 1));
-        return try gpa.dupeZ(u8, buf[0..n]);
+        return try gpa.dupeSentinel(u8, buf[0..n], 0);
     } else {
-        return try gpa.dupeZ(u8, std.mem.span(r));
+        return try gpa.dupeSentinel(u8, std.mem.span(r), 0);
     }
 }
 
@@ -130,7 +130,7 @@ pub fn make(gpa: std.mem.Allocator, utf8: []const u8) !Owned {
             return error.OutOfMemory;
         return .{ .raw = s };
     } else {
-        const z = try gpa.dupeZ(u8, utf8);
+        const z = try gpa.dupeSentinel(u8, utf8, 0);
         return .{ .raw = z.ptr, .buf = z };
     }
 }

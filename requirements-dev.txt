@@ -1,0 +1,7 @@
+# Tested development environment; host compatibility remains VapourSynth>=66.
+VapourSynth==81rc1
+numpy==2.5.3
+vapoursynth-bestsource==22
+vapoursynth-ffms2==5.2.1
+hatchling==1.32.4
+auditwheel==6.8.2; sys_platform == "linux"

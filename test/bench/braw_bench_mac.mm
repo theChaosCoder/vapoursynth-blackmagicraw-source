@@ -82,6 +82,7 @@ public:
         --s_inFlight;
         job->Release();
     }
+    virtual void ReadAudioComplete(IBlackmagicRawJob*, HRESULT, IBlackmagicRawAudioBuffer*) {}
     virtual void DecodeComplete(IBlackmagicRawJob*, HRESULT) {}
     virtual void TrimProgress(IBlackmagicRawJob*, float) {}
     virtual void TrimComplete(IBlackmagicRawJob*, HRESULT) {}

@@ -1,5 +1,5 @@
 /* -LICENSE-START-
-** Copyright (c) 2025 Blackmagic Design
+** Copyright (c) 2026 Blackmagic Design
 **
 ** Permission is hereby granted, free of charge, to any person or organization
 ** obtaining a copy of the software and accompanying documentation covered by
@@ -46,22 +46,23 @@
 
 // Type Declarations
 
+typedef struct { void* iovBase; uint64_t iovLen; } BmdIoVec;
 
 // Interface ID Declarations
 
-BMD_CONST REFIID IID_IBlackmagicRaw                               = /* 558ABA39-B344-4E9B-A484-116CF2A4B5C6 */ { 0x55,0x8A,0xBA,0x39,0xB3,0x44,0x4E,0x9B,0xA4,0x84,0x11,0x6C,0xF2,0xA4,0xB5,0xC6 };
+BMD_CONST REFIID IID_IBlackmagicRaw                               = /* C25C15E2-D1D0-4743-9EA8-F21F69751AF3 */ { 0xC2,0x5C,0x15,0xE2,0xD1,0xD0,0x47,0x43,0x9E,0xA8,0xF2,0x1F,0x69,0x75,0x1A,0xF3 };
 BMD_CONST REFIID IID_IBlackmagicRawFactory                        = /* 78DEEB84-98C9-434A-B7E5-7AACC2988399 */ { 0x78,0xDE,0xEB,0x84,0x98,0xC9,0x43,0x4A,0xB7,0xE5,0x7A,0xAC,0xC2,0x98,0x83,0x99 };
 BMD_CONST REFIID IID_IBlackmagicRawPipelineIterator               = /* 051ED792-3D9D-4ED0-BB1F-3873E08773CB */ { 0x05,0x1E,0xD7,0x92,0x3D,0x9D,0x4E,0xD0,0xBB,0x1F,0x38,0x73,0xE0,0x87,0x73,0xCB };
 BMD_CONST REFIID IID_IBlackmagicRawPipelineDeviceIterator         = /* 32D3385F-06EE-4260-82EB-2BABFFFACED8 */ { 0x32,0xD3,0x38,0x5F,0x06,0xEE,0x42,0x60,0x82,0xEB,0x2B,0xAB,0xFF,0xFA,0xCE,0xD8 };
 BMD_CONST REFIID IID_IBlackmagicRawOpenGLInteropHelper            = /* 86444C8A-4398-4364-9166-7D10F41C315E */ { 0x86,0x44,0x4C,0x8A,0x43,0x98,0x43,0x64,0x91,0x66,0x7D,0x10,0xF4,0x1C,0x31,0x5E };
-BMD_CONST REFIID IID_IBlackmagicRawPipelineDevice                 = /* 5C7B0A9B-CF2C-4AB3-84C1-E1C7902360C8 */ { 0x5C,0x7B,0x0A,0x9B,0xCF,0x2C,0x4A,0xB3,0x84,0xC1,0xE1,0xC7,0x90,0x23,0x60,0xC8 };
+BMD_CONST REFIID IID_IBlackmagicRawPipelineDevice                 = /* 078F1902-C143-4A49-A3C7-3408C755100A */ { 0x07,0x8F,0x19,0x02,0xC1,0x43,0x4A,0x49,0xA3,0xC7,0x34,0x08,0xC7,0x55,0x10,0x0A };
 BMD_CONST REFIID IID_IBlackmagicRawToneCurve                      = /* 7E40C13D-3575-46B5-B2B7-85DAE1EEFD77 */ { 0x7E,0x40,0xC1,0x3D,0x35,0x75,0x46,0xB5,0xB2,0xB7,0x85,0xDA,0xE1,0xEE,0xFD,0x77 };
 BMD_CONST REFIID IID_IBlackmagicRawConfiguration                  = /* 267E9866-FB40-4BFB-8BF8-96EA3F7DA36E */ { 0x26,0x7E,0x98,0x66,0xFB,0x40,0x4B,0xFB,0x8B,0xF8,0x96,0xEA,0x3F,0x7D,0xA3,0x6E };
 BMD_CONST REFIID IID_IBlackmagicRawConfigurationEx                = /* ACE9078F-ABA0-4B26-A954-EDA108DADA5A */ { 0xAC,0xE9,0x07,0x8F,0xAB,0xA0,0x4B,0x26,0xA9,0x54,0xED,0xA1,0x08,0xDA,0xDA,0x5A };
 BMD_CONST REFIID IID_IBlackmagicRawClipGeometry                   = /* 22717196-36AE-4B8A-B5CC-24292F9660F0 */ { 0x22,0x71,0x71,0x96,0x36,0xAE,0x4B,0x8A,0xB5,0xCC,0x24,0x29,0x2F,0x96,0x60,0xF0 };
 BMD_CONST REFIID IID_IBlackmagicRawResourceManager                = /* 3C5C3C4A-812C-4AF0-99F0-06C6E197C189 */ { 0x3C,0x5C,0x3C,0x4A,0x81,0x2C,0x4A,0xF0,0x99,0xF0,0x06,0xC6,0xE1,0x97,0xC1,0x89 };
 BMD_CONST REFIID IID_IBlackmagicRawMetadataIterator               = /* F85AE78D-5DC2-40BC-8C1D-D0D805523ADA */ { 0xF8,0x5A,0xE7,0x8D,0x5D,0xC2,0x40,0xBC,0x8C,0x1D,0xD0,0xD8,0x05,0x52,0x3A,0xDA };
-BMD_CONST REFIID IID_IBlackmagicRawClipProcessingAttributes       = /* 1F53C8AE-2295-4C8E-B17F-5931F4F146AC */ { 0x1F,0x53,0xC8,0xAE,0x22,0x95,0x4C,0x8E,0xB1,0x7F,0x59,0x31,0xF4,0xF1,0x46,0xAC };
+BMD_CONST REFIID IID_IBlackmagicRawClipProcessingAttributes       = /* 7E5806E1-40B3-4DAD-8D03-5E294E65AC61 */ { 0x7E,0x58,0x06,0xE1,0x40,0xB3,0x4D,0xAD,0x8D,0x03,0x5E,0x29,0x4E,0x65,0xAC,0x61 };
 BMD_CONST REFIID IID_IBlackmagicRawFrameProcessingAttributes      = /* 5F7C5C0F-7138-445A-9D0D-6111B6409D17 */ { 0x5F,0x7C,0x5C,0x0F,0x71,0x38,0x44,0x5A,0x9D,0x0D,0x61,0x11,0xB6,0x40,0x9D,0x17 };
 BMD_CONST REFIID IID_IBlackmagicRawPost3DLUT                      = /* 86052BC4-0231-48C6-B3C8-C771112AAD68 */ { 0x86,0x05,0x2B,0xC4,0x02,0x31,0x48,0xC6,0xB3,0xC8,0xC7,0x71,0x11,0x2A,0xAD,0x68 };
 BMD_CONST REFIID IID_IBlackmagicRawProcessedImage                 = /* D87A0F72-A883-42BB-8488-0089411C5035 */ { 0xD8,0x7A,0x0F,0x72,0xA8,0x83,0x42,0xBB,0x84,0x88,0x00,0x89,0x41,0x1C,0x50,0x35 };
@@ -69,17 +70,20 @@ BMD_CONST REFIID IID_IBlackmagicRawJob                            = /* 34C05ACF-
 BMD_CONST REFIID IID_IBlackmagicRawReadJobHints                   = /* 1069F99C-A4E2-415A-91C4-5E0CE0C6AF77 */ { 0x10,0x69,0xF9,0x9C,0xA4,0xE2,0x41,0x5A,0x91,0xC4,0x5E,0x0C,0xE0,0xC6,0xAF,0x77 };
 BMD_CONST REFIID IID_IBlackmagicRawCallback                       = /* E9F98FAC-33DB-4A65-BB94-8A82B027AED0 */ { 0xE9,0xF9,0x8F,0xAC,0x33,0xDB,0x4A,0x65,0xBB,0x94,0x8A,0x82,0xB0,0x27,0xAE,0xD0 };
 BMD_CONST REFIID IID_IBlackmagicRawClipAudio                      = /* 76D4ACED-E0D6-45BB-B547-56B7435B2A1D */ { 0x76,0xD4,0xAC,0xED,0xE0,0xD6,0x45,0xBB,0xB5,0x47,0x56,0xB7,0x43,0x5B,0x2A,0x1D };
+BMD_CONST REFIID IID_IBlackmagicRawFilesystem                     = /* 48640A3F-DC26-4CF9-B540-1CD8087986DD */ { 0x48,0x64,0x0A,0x3F,0xDC,0x26,0x4C,0xF9,0xB5,0x40,0x1C,0xD8,0x08,0x79,0x86,0xDD };
+BMD_CONST REFIID IID_IBlackmagicRawFile                           = /* 9D0B46AB-C9DC-4BFB-8DDF-5E5A8F19BEFC */ { 0x9D,0x0B,0x46,0xAB,0xC9,0xDC,0x4B,0xFB,0x8D,0xDF,0x5E,0x5A,0x8F,0x19,0xBE,0xFC };
 BMD_CONST REFIID IID_IBlackmagicRawClipAccelerometerMotion        = /* 983AACBB-F469-40C9-AA81-345B0B7CCD05 */ { 0x98,0x3A,0xAC,0xBB,0xF4,0x69,0x40,0xC9,0xAA,0x81,0x34,0x5B,0x0B,0x7C,0xCD,0x05 };
 BMD_CONST REFIID IID_IBlackmagicRawClipGyroscopeMotion            = /* 00543A2C-FDED-4C79-A60C-A460415F0296 */ { 0x00,0x54,0x3A,0x2C,0xFD,0xED,0x4C,0x79,0xA6,0x0C,0xA4,0x60,0x41,0x5F,0x02,0x96 };
 BMD_CONST REFIID IID_IBlackmagicRawClipPDAFData                   = /* AAE71534-F951-4062-B6A9-69B8808CD267 */ { 0xAA,0xE7,0x15,0x34,0xF9,0x51,0x40,0x62,0xB6,0xA9,0x69,0xB8,0x80,0x8C,0xD2,0x67 };
+BMD_CONST REFIID IID_IBlackmagicRawAudioBuffer                    = /* 6FCA661F-35AA-469A-AFCE-3012B40760CC */ { 0x6F,0xCA,0x66,0x1F,0x35,0xAA,0x46,0x9A,0xAF,0xCE,0x30,0x12,0xB4,0x07,0x60,0xCC };
 BMD_CONST REFIID IID_IBlackmagicRawFrame                          = /* A500B253-1808-4EF2-8692-D23C692404EA */ { 0xA5,0x00,0xB2,0x53,0x18,0x08,0x4E,0xF2,0x86,0x92,0xD2,0x3C,0x69,0x24,0x04,0xEA };
 BMD_CONST REFIID IID_IBlackmagicRawFrameEx                        = /* F8C6C374-D7FB-4BD3-AD0B-C533464FF450 */ { 0xF8,0xC6,0xC3,0x74,0xD7,0xFB,0x4B,0xD3,0xAD,0x0B,0xC5,0x33,0x46,0x4F,0xF4,0x50 };
 BMD_CONST REFIID IID_IBlackmagicRawFrameMultiVideo                = /* 96AE962B-30A4-4904-813D-A9EFFE5953C2 */ { 0x96,0xAE,0x96,0x2B,0x30,0xA4,0x49,0x04,0x81,0x3D,0xA9,0xEF,0xFE,0x59,0x53,0xC2 };
 BMD_CONST REFIID IID_IBlackmagicRawManualDecoderFlow1             = /* 278815A6-A3C1-47C7-A0A6-6754DEAE5E7A */ { 0x27,0x88,0x15,0xA6,0xA3,0xC1,0x47,0xC7,0xA0,0xA6,0x67,0x54,0xDE,0xAE,0x5E,0x7A };
 BMD_CONST REFIID IID_IBlackmagicRawManualDecoderFlow2             = /* DBEC4C39-B4C2-4A65-AA8C-2B3C7F4777E3 */ { 0xDB,0xEC,0x4C,0x39,0xB4,0xC2,0x4A,0x65,0xAA,0x8C,0x2B,0x3C,0x7F,0x47,0x77,0xE3 };
 BMD_CONST REFIID IID_IBlackmagicRawClip                           = /* A2910203-787B-4BF2-A374-B1A459E2D351 */ { 0xA2,0x91,0x02,0x03,0x78,0x7B,0x4B,0xF2,0xA3,0x74,0xB1,0xA4,0x59,0xE2,0xD3,0x51 };
-BMD_CONST REFIID IID_IBlackmagicRawClipEx                         = /* D260C7D0-93BD-4D68-B600-93B4CAB7F870 */ { 0xD2,0x60,0xC7,0xD0,0x93,0xBD,0x4D,0x68,0xB6,0x00,0x93,0xB4,0xCA,0xB7,0xF8,0x70 };
-BMD_CONST REFIID IID_IBlackmagicRawClipMultiVideo                 = /* C699E3E2-3268-4E08-8037-D5C4A2C5CE52 */ { 0xC6,0x99,0xE3,0xE2,0x32,0x68,0x4E,0x08,0x80,0x37,0xD5,0xC4,0xA2,0xC5,0xCE,0x52 };
+BMD_CONST REFIID IID_IBlackmagicRawClipEx                         = /* 7DB60B13-6BB2-49DE-9A24-AA14A9F3CA6B */ { 0x7D,0xB6,0x0B,0x13,0x6B,0xB2,0x49,0xDE,0x9A,0x24,0xAA,0x14,0xA9,0xF3,0xCA,0x6B };
+BMD_CONST REFIID IID_IBlackmagicRawClipMultiVideo                 = /* B868316D-18E6-4792-ACF4-D7F25CB5CBB6 */ { 0xB8,0x68,0x31,0x6D,0x18,0xE6,0x47,0x92,0xAC,0xF4,0xD7,0xF2,0x5C,0xB5,0xCB,0xB6 };
 BMD_CONST REFIID IID_IBlackmagicRawClipImmersiveVideo             = /* 47D287A7-9148-4659-BFCF-C767A089A200 */ { 0x47,0xD2,0x87,0xA7,0x91,0x48,0x46,0x59,0xBF,0xCF,0xC7,0x67,0xA0,0x89,0xA2,0x00 };
 BMD_CONST REFIID IID_IBlackmagicRawClipResolutions                = /* C63C290F-525B-4EBE-AB56-87B010CACE19 */ { 0xC6,0x3C,0x29,0x0F,0x52,0x5B,0x4E,0xBE,0xAB,0x56,0x87,0xB0,0x10,0xCA,0xCE,0x19 };
 
@@ -203,7 +207,10 @@ enum _BlackmagicRawClipProcessingAttribute {
     blackmagicRawClipProcessingAttributeSidecarPost3DLUTTitle    = /* 'sclt' */ 0x73636C74,	// string
     blackmagicRawClipProcessingAttributeSidecarPost3DLUTSize     = /* 'scls' */ 0x73636C73,	// u16
     blackmagicRawClipProcessingAttributeSidecarPost3DLUTData     = /* 'scld' */ 0x73636C64,	// float array, size*size*size*3 elements
-    blackmagicRawClipProcessingAttributeGamutCompressionEnable   = /* 'gace' */ 0x67616365	// u16, 0=disabled, 1=enabled
+    blackmagicRawClipProcessingAttributeGamutCompressionEnable   = /* 'gace' */ 0x67616365,	// u16, 0=disabled, 1=enabled
+    blackmagicRawClipProcessingAttributeLensShadingEnable        = /* 'shde' */ 0x73686465,	// u16
+    blackmagicRawClipProcessingAttributeLensDistortionCorrectionEnable = /* 'dice' */ 0x64696365,	// u16
+    blackmagicRawClipProcessingAttributeLensChromaticAberrationCorrectionEnable = /* 'cace' */ 0x63616365	// u16
 };
 
 /* Enum BlackmagicRawFrameProcessingAttribute - Variant types that may be stored as metadata */
@@ -314,9 +321,12 @@ class IBlackmagicRawJob;
 class IBlackmagicRawReadJobHints;
 class IBlackmagicRawCallback;
 class IBlackmagicRawClipAudio;
+class IBlackmagicRawFilesystem;
+class IBlackmagicRawFile;
 class IBlackmagicRawClipAccelerometerMotion;
 class IBlackmagicRawClipGyroscopeMotion;
 class IBlackmagicRawClipPDAFData;
+class IBlackmagicRawAudioBuffer;
 class IBlackmagicRawFrame;
 class IBlackmagicRawFrameEx;
 class IBlackmagicRawFrameMultiVideo;
@@ -370,8 +380,10 @@ struct Variant
 class BMD_PUBLIC IBlackmagicRaw : public IUnknown
 {
 public:
-    virtual HRESULT OpenClip (/* in */ const char* fileName, /* out */ IBlackmagicRawClip** clip) = 0;
-    virtual HRESULT OpenClipWithGeometry (/* in */ const char* fileName, /* in */ IBlackmagicRawClipGeometry* geometry, /* out */ IBlackmagicRawClip** clip) = 0;
+    virtual HRESULT OpenClip (/* in */ const char* filePath, /* out */ IBlackmagicRawClip** clip) = 0;
+    virtual HRESULT OpenClipWithGeometry (/* in */ const char* filePath, /* in */ IBlackmagicRawClipGeometry* geometry, /* out */ IBlackmagicRawClip** clip) = 0;
+    virtual HRESULT OpenClipFromFile (/* in */ IBlackmagicRawFile* brawFile, /* out */ IBlackmagicRawClip** clip) = 0;
+    virtual HRESULT OpenClipFromFileWithGeometry (/* in */ IBlackmagicRawFile* brawFile, /* in */ IBlackmagicRawClipGeometry* geometry, /* out */ IBlackmagicRawClip** clip) = 0;
     virtual HRESULT SetCallback (/* in */ IBlackmagicRawCallback* callback) = 0;
     virtual HRESULT PreparePipeline (/* in */ BlackmagicRawPipeline pipeline, /* in */ void* pipelineContext, /* in */ void* pipelineCommandQueue, /* in */ void* userData /* optional */) = 0;	// Asynchronously prepares the current pipeline
     virtual HRESULT PreparePipelineForDevice (/* in */ IBlackmagicRawPipelineDevice* pipelineDevice, /* in */ void* userData /* optional */) = 0;	// Asynchronously prepares the current pipeline
@@ -445,12 +457,16 @@ public:
     virtual HRESULT GetInstructionSet (/* out */ BlackmagicRawInstructionSet* instructionSet) = 0;
     virtual HRESULT GetIndex (/* out */ uint32_t* deviceIndex) = 0;
     virtual HRESULT GetName (/* out */ const char** deviceName) = 0;
+    virtual HRESULT GetUniqueIdentifier (/* out */ uint64_t* uniqueIdentifier) = 0;
     virtual HRESULT GetInterop (/* out */ BlackmagicRawInterop* interop) = 0;
     virtual HRESULT GetPipeline (/* out */ BlackmagicRawPipeline* pipeline, /* out */ void** context, /* out */ void** commandQueue) = 0;
     virtual HRESULT GetPipelineName (/* out */ const char** pipelineName) = 0;
     virtual HRESULT GetOpenGLInteropHelper (/* out */ IBlackmagicRawOpenGLInteropHelper** interopHelper) = 0;
     virtual HRESULT GetSupportedResourceFormats (/* out */ BlackmagicRawResourceFormat* array /* optional */, /* in, out */ uint32_t* arrayElementCount /* optional */) = 0;
     virtual HRESULT GetMaximumTextureSize (/* out */ uint32_t* maximumWidth, /* out */ uint32_t* maximumHeight) = 0;
+
+protected:
+    virtual ~IBlackmagicRawPipelineDevice () {} // call Release method to drop reference count
 };
 
 /* Interface IBlackmagicRawToneCurve - Functions which provide useful tone curve operations */
@@ -556,6 +572,10 @@ public:
     virtual HRESULT GetClipAttributeList (/* in */ BlackmagicRawClipProcessingAttribute attribute, /* out */ Variant* array /* optional */, /* out */ uint32_t* arrayElementCount /* optional */, /* out */ bool* isReadOnly) = 0;
     virtual HRESULT GetISOList (/* out */ uint32_t* array /* optional */, /* in, out */ uint32_t* arrayElementCount /* optional */, /* out */ bool* isReadOnly) = 0;
     virtual HRESULT GetPost3DLUT (/* out */ IBlackmagicRawPost3DLUT** lut) = 0;
+    virtual HRESULT GetSidecarPost3DLUT (/* out */ IBlackmagicRawPost3DLUT** lut) = 0;
+    virtual HRESULT SetSidecarPost3DLUT (/* in */ const char* name, /* in */ const char* title, /* in */ uint16_t size, /* in */ Variant* data) = 0;
+    virtual HRESULT GetEmbeddedPost3DLUT (/* out */ IBlackmagicRawPost3DLUT** lut) = 0;
+    virtual HRESULT SetEmbeddedPost3DLUT (/* in */ const char* name, /* in */ const char* title, /* in */ uint16_t size, /* in */ Variant* data) = 0;
 
 protected:
     virtual ~IBlackmagicRawClipProcessingAttributes () {} // call Release method to drop reference count
@@ -587,7 +607,8 @@ public:
     virtual HRESULT GetResourceGPU (/* in */ void* context, /* in */ void* commandQueue, /* out */ BlackmagicRawResourceType* type, /* out */ void** resource) = 0;
     virtual HRESULT GetResourceCPU (/* out */ void** resource) = 0;
     virtual HRESULT GetResourceSizeBytes (/* out */ uint32_t* sizeBytes) = 0;
-    virtual HRESULT WriteCubeFile (/* in */ const char* fileName) = 0;
+    virtual HRESULT WriteCubeFile (/* in */ const char* filePath) = 0;
+    virtual HRESULT WriteCubeToFile (/* in */ IBlackmagicRawFile* cubeFile) = 0;
 
 protected:
     virtual ~IBlackmagicRawPost3DLUT () {} // call Release method to drop reference count
@@ -630,6 +651,9 @@ class BMD_PUBLIC IBlackmagicRawReadJobHints : public IUnknown
 {
 public:
     virtual HRESULT SetReaderResolutionScale (/* in */ BlackmagicRawResolutionScale readerResolutionScale) = 0;
+
+protected:
+    virtual ~IBlackmagicRawReadJobHints () {} // call Release method to drop reference count
 };
 
 /* Interface IBlackmagicRawCallback - Callback for IBlackmagicRaw */
@@ -638,6 +662,7 @@ class BMD_PUBLIC IBlackmagicRawCallback : public IUnknown
 {
 public:
     virtual void ReadComplete (/* in */ IBlackmagicRawJob* job, /* in */ HRESULT result, /* in */ IBlackmagicRawFrame* frame) = 0;
+    virtual void ReadAudioComplete (/* in */ IBlackmagicRawJob* job, /* in */ HRESULT result, /* in */ IBlackmagicRawAudioBuffer* audioBuffer) = 0;
     virtual void DecodeComplete (/* in */ IBlackmagicRawJob* job, /* in */ HRESULT result) = 0;
     virtual void ProcessComplete (/* in */ IBlackmagicRawJob* job, /* in */ HRESULT result, /* in */ IBlackmagicRawProcessedImage* processedImage) = 0;
     virtual void TrimProgress (/* in */ IBlackmagicRawJob* job, /* in */ float progress) = 0;
@@ -664,6 +689,37 @@ public:
 
 protected:
     virtual ~IBlackmagicRawClipAudio () {} // call Release method to drop reference count
+};
+
+/* Interface IBlackmagicRawFilesystem - Provides filesystem operations */
+
+class BMD_PUBLIC IBlackmagicRawFilesystem : public IUnknown
+{
+public:
+    virtual HRESULT OpenCompanionFile (/* in */ IBlackmagicRawFile* parentFile, /* in */ const char* fileName, /* out */ IBlackmagicRawFile** fileOut) = 0;
+    virtual HRESULT CreateCompanionFile (/* in */ IBlackmagicRawFile* parentFile, /* in */ const char* fileName, /* in */ bool replaceExisting, /* out */ IBlackmagicRawFile** fileOut) = 0;
+
+protected:
+    virtual ~IBlackmagicRawFilesystem () {} // call Release method to drop reference count
+};
+
+/* Interface IBlackmagicRawFile - Provides access to a file */
+
+class BMD_PUBLIC IBlackmagicRawFile : public IUnknown
+{
+public:
+    virtual HRESULT GetFilesystem (/* out */ IBlackmagicRawFilesystem** filesystemOut) = 0;
+    virtual HRESULT GetFileName (/* out */ const char** fileName) = 0;
+    virtual HRESULT SetFileLength (/* in */ uint64_t fileLength) = 0;
+    virtual HRESULT GetFileLength (/* out */ uint64_t* fileLength) = 0;
+    virtual HRESULT ReadV (/* in */ BmdIoVec* buffers, /* in */ uint32_t bufferCount, /* in */ uint64_t fileOffset, /* out */ uint64_t* bytesRead) = 0;
+    virtual HRESULT WriteV (/* in */ BmdIoVec* buffers, /* in */ uint32_t bufferCount, /* in */ uint64_t fileOffset, /* out */ uint64_t* bytesWritten) = 0;
+    virtual HRESULT GetPreferredIoAlignment (/* out */ uint32_t* alignment) = 0;
+    virtual HRESULT FlushWrites (void) = 0;
+    virtual HRESULT CommitFile (void) = 0;
+
+protected:
+    virtual ~IBlackmagicRawFile () {} // call Release method to drop reference count
 };
 
 /* Interface IBlackmagicRawClipAccelerometerMotion - Accelerometer motion for an opened movie clip */
@@ -708,6 +764,22 @@ public:
 
 protected:
     virtual ~IBlackmagicRawClipPDAFData () {} // call Release method to drop reference count
+};
+
+/* Interface IBlackmagicRawAudioBuffer - Audio buffer */
+
+class BMD_PUBLIC IBlackmagicRawAudioBuffer : public IUnknown
+{
+public:
+    virtual HRESULT GetAudioFormat (/* out */ BlackmagicRawAudioFormat* format) = 0;
+    virtual HRESULT GetAudioBitDepth (/* out */ uint32_t* bitDepth) = 0;
+    virtual HRESULT GetAudioChannelCount (/* out */ uint32_t* channelCount) = 0;
+    virtual HRESULT GetAudioSampleRate (/* out */ uint32_t* sampleRate) = 0;
+    virtual HRESULT GetAudioSampleCount (/* out */ uint64_t* sampleCount) = 0;
+    virtual HRESULT GetAudioSamples (/* in */ void** buffer, /* in */ uint32_t* bufferSizeBytes) = 0;
+
+protected:
+    virtual ~IBlackmagicRawAudioBuffer () {} // call Release method to drop reference count
 };
 
 /* Interface IBlackmagicRawFrame - Frame of a clip */
@@ -811,7 +883,9 @@ public:
     virtual HRESULT SaveSidecarFile (void) = 0;	// Save metadata to sidecar file
     virtual HRESULT ReloadSidecarFile (void) = 0;	// Reload metadata from sidecar file
     virtual HRESULT CreateJobReadFrame (/* in */ uint64_t frameIndex, /* out */ IBlackmagicRawJob** job) = 0;	// Create a job to read a frame
-    virtual HRESULT CreateJobTrim (/* in */ const char* fileName, /* in */ uint64_t frameIndex, /* in */ uint64_t frameCount, /* in */ IBlackmagicRawClipProcessingAttributes* clipProcessingAttributes /* optional */, /* in */ IBlackmagicRawFrameProcessingAttributes* frameProcessingAttributes /* optional */, /* out */ IBlackmagicRawJob** job) = 0;
+    virtual HRESULT CreateJobReadAudio (/* in */ uint64_t sampleIndex, /* in */ uint64_t maxSampleCount, /* out */ IBlackmagicRawJob** job) = 0;	// Create a job to read audio samples
+    virtual HRESULT CreateJobTrim (/* in */ const char* filePath, /* in */ uint64_t frameIndex, /* in */ uint64_t frameCount, /* in */ IBlackmagicRawClipProcessingAttributes* clipProcessingAttributes /* optional */, /* in */ IBlackmagicRawFrameProcessingAttributes* frameProcessingAttributes /* optional */, /* out */ IBlackmagicRawJob** job) = 0;
+    virtual HRESULT CreateJobTrimToFile (/* in */ IBlackmagicRawFile* destinationFile, /* in */ uint64_t frameIndex, /* in */ uint64_t frameCount, /* in */ IBlackmagicRawClipProcessingAttributes* clipProcessingAttributes /* optional */, /* in */ IBlackmagicRawFrameProcessingAttributes* frameProcessingAttributes /* optional */, /* out */ IBlackmagicRawJob** job) = 0;
     virtual HRESULT CloneWithGeometry (/* in */ IBlackmagicRawClipGeometry* geometry, /* out */ IBlackmagicRawClip** clip) = 0;
 
 protected:
@@ -826,7 +900,11 @@ public:
     virtual HRESULT GetMaxBitStreamSizeBytes (/* out */ uint32_t* maxBitStreamSizeBytes) = 0;
     virtual HRESULT GetBitStreamSizeBytes (/* in */ uint64_t frameIndex, /* out */ uint32_t* bitStreamSizeBytes) = 0;
     virtual HRESULT CreateJobReadFrame (/* in */ uint64_t frameIndex, /* out */ void* bitStream /* optional */, /* in */ uint32_t bitStreamSizeBytes /* optional */, /* out */ IBlackmagicRawJob** job) = 0;
+    virtual HRESULT CreateJobTrim (/* in */ const char* filePath, /* in */ uint64_t frameIndex, /* in */ uint64_t frameCount, /* in */ uint32_t frameStep, /* in */ float frameRate /* optional */, /* in */ IBlackmagicRawClipProcessingAttributes* clipProcessingAttributes /* optional */, /* in */ IBlackmagicRawFrameProcessingAttributes* frameProcessingAttributes /* optional */, /* out */ IBlackmagicRawJob** job) = 0;
+    virtual HRESULT CreateJobTrimToFile (/* in */ IBlackmagicRawFile* destinationFile, /* in */ uint64_t frameIndex, /* in */ uint64_t frameCount, /* in */ uint32_t frameStep, /* in */ float frameRate /* optional */, /* in */ IBlackmagicRawClipProcessingAttributes* clipProcessingAttributes /* optional */, /* in */ IBlackmagicRawFrameProcessingAttributes* frameProcessingAttributes /* optional */, /* out */ IBlackmagicRawJob** job) = 0;
     virtual HRESULT QueryTimecodeInfo (/* out */ uint32_t* baseFrameIndex, /* out */ bool* isDropFrameTimecode) = 0;
+    virtual HRESULT GetFrameImageOffsetAndSize (/* in */ uint64_t frameIndex, /* out */ uint32_t* imageSizeBytes, /* out */ uint64_t* imageOffsetBytes, /* out */ uint32_t* fileIndex) = 0;
+    virtual HRESULT GetAudioChunkInfo (/* in */ uint64_t sampleIndex, /* out */ uint32_t* audioChunkSizeBytesOut, /* out */ uint64_t* audioChunkOffsetBytesOut, /* out */ uint64_t* audioChunkSampleCountOut, /* out */ uint64_t* audioChunkStartSampleIndexOut) = 0;
 
 protected:
     virtual ~IBlackmagicRawClipEx () {} // call Release method to drop reference count
@@ -843,6 +921,7 @@ public:
     virtual HRESULT CreateJobReadFrame (/* in */ uint32_t videoTrackIndex, /* in */ uint64_t frameIndex, /* out */ IBlackmagicRawJob** job) = 0;	// Create a job o read a frame
     virtual HRESULT GetBitStreamSizeBytes (/* in */ uint32_t videoTrackIndex, /* in */ uint64_t frameIndex, /* out */ uint32_t* bitStreamSizeBytes) = 0;
     virtual HRESULT CreateJobReadFrameEx (/* in */ uint32_t videoTrackIndex, /* in */ uint64_t frameIndex, /* out */ void* bitStream /* optional */, /* in */ uint32_t bitStreamSizeBytes /* optional */, /* out */ IBlackmagicRawJob** job) = 0;
+    virtual HRESULT GetFrameImageOffsetAndSize (/* in */ uint32_t videoTrackIndex, /* in */ uint64_t frameIndex, /* out */ uint32_t* imageSizeBytes, /* out */ uint64_t* imageOffsetBytes, /* out */ uint32_t* fileIndex) = 0;
 
 protected:
     virtual ~IBlackmagicRawClipMultiVideo () {} // call Release method to drop reference count

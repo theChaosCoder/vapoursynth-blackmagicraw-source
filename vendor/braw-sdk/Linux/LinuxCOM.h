@@ -28,6 +28,8 @@
 #ifndef __LINUX_COM_H_
 #define __LINUX_COM_H_
 
+#include <cstring>
+
 struct REFIID
 {
 	unsigned char byte0;
@@ -82,10 +84,9 @@ typedef void *LPVOID;
 
 #define STDMETHODCALLTYPE
 
-#define IID_IUnknown		(REFIID){0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0xC0,0x00,0x00,0x00,0x00,0x00,0x00,0x46}
+static constexpr REFIID IID_IUnknown = {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0xC0,0x00,0x00,0x00,0x00,0x00,0x00,0x46};
 #define IUnknownUUID		IID_IUnknown
 
-#ifdef __cplusplus
 class IUnknown
 {
     public:
@@ -93,6 +94,10 @@ class IUnknown
     	virtual ULONG STDMETHODCALLTYPE AddRef(void) = 0;
     	virtual ULONG STDMETHODCALLTYPE Release(void) = 0;
 };
-#endif
+
+static inline bool operator==(const REFIID& iid1, const REFIID& iid2)
+{
+	return std::memcmp(&iid1, &iid2, sizeof(REFIID)) == 0;
+}
 
 #endif

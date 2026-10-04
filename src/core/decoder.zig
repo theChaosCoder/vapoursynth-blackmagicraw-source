@@ -193,6 +193,7 @@ pub const OpenError = error{
     SymbolNotFound,
     FactoryFailed,
     CodecFailed,
+    UnsupportedRuntime,
     OpenClipFailed,
     InvalidProcessingAttribute,
     GpuUnavailable,
@@ -215,7 +216,7 @@ pub fn formatDecodeError(
     n: i64,
     fm: *const FrameMeta,
 ) [:0]const u8 {
-    return std.fmt.bufPrintZ(buf, prefix ++ ": {s} for frame {d} ({s}, hr=0x{x})", .{
+    return std.mem.printSentinel(buf, prefix ++ ": {s} for frame {d} ({s}, hr=0x{x})", .{
         switch (e) {
             error.DroppedFrame => "dropped frame in source clip",
             error.OutOfMemory => "out of memory",
@@ -224,7 +225,7 @@ pub fn formatDecodeError(
         n,
         fm.fail_stage,
         @as(u32, @bitCast(fm.fail_hr)),
-    }) catch prefix ++ ": decode failed";
+    }, 0) catch prefix ++ ": decode failed";
 }
 
 /// Result metadata of a single decoded frame. Owned by the caller.
@@ -433,7 +434,7 @@ fn cbProcessComplete(_: *anyopaque, job: *api.IBlackmagicRawJob, hr: api.HRESULT
         req.fail(api.E_FAIL, "unexpected output dimensions");
         return;
     }
-    var got_fmt: api.ResourceFormat = @enumFromInt(0);
+    var got_fmt: api.ResourceFormat = @fromBackingInt(@intCast(0));
     _ = image.v.getResourceFormat(image, &got_fmt);
     if (got_fmt != req.resource_format) {
         req.fail(api.E_FAIL, "unexpected resource format");
@@ -488,6 +489,8 @@ fn cbProcessComplete(_: *anyopaque, job: *api.IBlackmagicRawJob, hr: api.HRESULT
     }
 }
 
+// Audio uses IBlackmagicRawClipAudio synchronously; no audio read jobs are submitted.
+fn cbReadAudioComplete(_: *anyopaque, _: *api.IBlackmagicRawJob, _: api.HRESULT, _: ?*anyopaque) callconv(.c) void {}
 fn cbDecodeComplete(_: *anyopaque, _: *api.IBlackmagicRawJob, _: api.HRESULT) callconv(.c) void {}
 fn cbTrimProgress(_: *anyopaque, _: *api.IBlackmagicRawJob, _: f32) callconv(.c) void {}
 fn cbTrimComplete(_: *anyopaque, _: *api.IBlackmagicRawJob, _: api.HRESULT) callconv(.c) void {}
@@ -497,6 +500,7 @@ fn cbPreparePipeline(_: *anyopaque, _: ?*anyopaque, _: api.HRESULT) callconv(.c)
 
 const callback_methods: api.CallbackMethods = .{
     .readComplete = cbReadComplete,
+    .readAudioComplete = cbReadAudioComplete,
     .decodeComplete = cbDecodeComplete,
     .processComplete = cbProcessComplete,
     .trimProgress = cbTrimProgress,
@@ -799,7 +803,11 @@ pub const Decoder = struct {
         self.factory = lib.createFactory() orelse return error.FactoryFailed;
         errdefer api.release(self.factory);
 
-        self.codec = self.factory.createCodec() orelse return error.CodecFailed;
+        self.codec = self.factory.createCodec() catch |e| {
+            if (e == error.UnsupportedRuntime)
+                err_detail.* = gpa.dupe(u8, "Blackmagic RAW 6.0 or newer is required") catch null;
+            return e;
+        };
         errdefer {
             self.codec.flushJobs();
             api.release(self.codec);
@@ -1008,12 +1016,12 @@ pub const Decoder = struct {
                     out_w = rw;
                     out_h = rh;
                 } else {
-                    const div: u32 = @intFromEnum(opts.scale);
+                    const div: u32 = @backingInt(opts.scale);
                     out_w = (w + div - 1) / div;
                     out_h = (h + div - 1) / div;
                 }
             } else {
-                const div: u32 = @intFromEnum(opts.scale);
+                const div: u32 = @backingInt(opts.scale);
                 out_w = (w + div - 1) / div;
                 out_h = (h + div - 1) / div;
             }
@@ -1666,7 +1674,7 @@ pub const Decoder = struct {
             var mv = try variant.toMeta(gpa, self.lib, v);
             defer mv.deinit(gpa);
             switch (mv) {
-                .string => |s| try list.append(gpa, try gpa.dupeZ(u8, s)),
+                .string => |s| try list.append(gpa, try gpa.dupeSentinel(u8, s, 0)),
                 .int => |i| {
                     const s = try std.fmt.allocPrintSentinel(gpa, "{d}", .{i}, 0);
                     try list.append(gpa, s);

@@ -19,7 +19,7 @@
 #   python scripts/build_pypi_wheels.py
 #   uv build --sdist
 #   uvx twine upload dist/*
-requires = ["hatchling>=1.25"]
+requires = ["hatchling>=1.32.4"]
 build-backend = "hatchling.build"
 
 [project]
@@ -68,6 +68,10 @@ include = [
     "build.zig",
     "build.zig.zon",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "THIRD_PARTY_LICENSES/**",
+    "requirements-dev.txt",
     "pyproject.toml",
 ]

@@ -177,7 +177,7 @@ pub const PropList = struct {
     items: std.ArrayList(Prop) = .empty,
 
     pub fn append(self: *PropList, gpa: std.mem.Allocator, name: []const u8, value: variant.MetaValue) !void {
-        const n = try gpa.dupeZ(u8, name);
+        const n = try gpa.dupeSentinel(u8, name, 0);
         try self.items.append(gpa, .{ .name = n, .value = value });
     }
 

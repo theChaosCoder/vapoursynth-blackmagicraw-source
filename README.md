@@ -21,7 +21,8 @@ pip install vapoursynth-brawsource
 The wheels are baseline x86-64; for the faster `-v3` builds (AVX2/F16C)
 or the AviSynth+ plugin, grab a release zip below.
 
-System requirements: macOS 12+ (the BRAW 5.1 runtime's floor). On Linux
+System requirements: macOS 13.4+ with the release zips; PyPI wheels require
+macOS 14+ because pip cannot express the runtime's 13.4 minimum. On Linux
 the bundled runtime additionally needs the system `libGL.so.1` (Mesa) and
 `libuuid.so.1` — present on practically every desktop distribution.
 
@@ -33,7 +34,7 @@ are batteries-included**: they ship the runtime in a
 **`blackmagic_mac_deps`** folder next to the plugin — extract into your
 plugin directory and you're done. For custom setups the same folder
 convention works with your own copy of the runtime; alternatively an
-installed Blackmagic RAW / DaVinci Resolve is found automatically, or use
+installed Blackmagic RAW 6.0+ / a matching DaVinci Resolve runtime is found automatically, or use
 the `libpath` parameter / `BRAW_LIBRARY` env var.
 
 x86_64 builds come in two flavors: the plain one runs on any CPU, the
@@ -79,7 +80,10 @@ camera/clip info as `BRAW*`. Inspect everything with
 
 ## Building
 
-Zig 0.16; SDK headers are vendored, nothing else needed.
+Zig 0.17.0; BRAW SDK headers and the AviSynth binding are vendored. The
+binding includes a Zig 0.17 compatibility patch documented in
+`vendor/avisynth-zig/README.md`. Other pinned build dependencies are
+downloaded automatically on the first build.
 
 ```sh
 zig build                  # plugins into zig-out/{vapoursynth,avisynth}, braw-probe into zig-out/bin
@@ -87,6 +91,22 @@ zig build test             # unit tests
 zig build release          # all targets, ReleaseFast, into zig-out/release/
 tools/extract-sdk.sh       # unpack SDK/runtime into third_party/ (dev/tests)
 ```
+
+The SDK extractor expects the Blackmagic RAW 6.0 Mac, Linux and Windows
+archives in `SDK-Sources/` and verifies them against `tools/sdk-manifest.sha256`.
+Use `tools/extract-sdk.sh --force` to replace an extracted older SDK.
+
+Development/test environment (Python 3.12+; VapourSynth R81RC1):
+
+```sh
+uv venv --python 3.13 encode_test/.venv
+uv pip install --python encode_test/.venv/bin/python -r requirements-dev.txt
+tools/build-oracle.sh
+BRAW_TEST_STRICT=1 encode_test/.venv/bin/python test/python/test_source.py
+```
+
+Strict integration tests require the SDK and Portrait sample plus CUDA
+and OpenCL devices; missing fixtures or devices are reported as failures.
 
 ## License
 

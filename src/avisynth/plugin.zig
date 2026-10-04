@@ -1,18 +1,17 @@
 //! AviSynth+ adapter: BRAWSource (video + attached audio track), Windows x64.
 //!
-//! ABI strategy (proven in autoadjuster):
-//!  - avisynth_c.h imported with AVSC_NO_DECLSPEC + a minimal windows.h stub
-//!  - avs_loader.c compiles the real dynamic loader and marshals every
-//!    by-value AVS_Value crossing (Zig mislowers small by-value structs)
-//!  - a hand-typed callconv(.winapi) API table (translate-c drops __stdcall)
-//!  - exports.def pins the undecorated init exports
+//! Host binding via avisynth-zig: translated `avisynth_c.h` types and
+//! the Asd-g C++ dynamic loader for the runtime function table — no import
+//! library, everything resolved at plugin init. `getApi` enforces interface
+//! V8 (AviSynth+ 3.6+, frame properties) plus the exact function set below;
+//! older hosts get an error string instead of a crash.
 
 const std = @import("std");
+const windows = std.os.windows;
 const core_mod = @import("core");
-const avs = @import("avs.zig");
+const avs = @import("avisynth");
 const c = avs.c;
 
-const cc: std.builtin.CallingConvention = .winapi;
 const allocator = std.heap.c_allocator;
 
 const VI = c.AVS_VideoInfo;
@@ -22,49 +21,11 @@ const Env = c.AVS_ScriptEnvironment;
 const Val = c.AVS_Value;
 const Map = c.AVS_Map;
 const FI = c.AVS_FilterInfo;
-const ApplyFn = *const fn (?*Env, Val, ?*anyopaque) callconv(cc) Val;
 
-extern fn bsrc_load_avs_library() ?*c.AVS_Library;
-extern fn bsrc_new_c_filter(?*Env, *?*FI, *const Val, c_int) ?*Clip;
-extern fn bsrc_apply_func() ?*anyopaque;
-extern fn bsrc_module_dir([*]u8, c_int) c_int;
-
-var g_lib: ?*c.AVS_Library = null;
-
-const Api = struct {
-    // classic, always-present allocator (env, vi, align). The prop-carrying
-    // _p_a variant is optional and dereferences a NULL prop_src, which a
-    // source filter has none of.
-    new_video_frame_a: *const fn (?*Env, ?*const VI, c_int) callconv(cc) ?*VF,
-    release_video_frame: *const fn (?*VF) callconv(cc) void,
-    get_write_ptr_p: *const fn (?*VF, c_int) callconv(cc) [*c]u8,
-    get_pitch_p: *const fn (?*const VF, c_int) callconv(cc) c_int,
-    get_frame_props_rw: *const fn (?*Env, ?*VF) callconv(cc) ?*Map,
-    prop_set_int: *const fn (?*Env, ?*Map, [*c]const u8, i64, c_int) callconv(cc) c_int,
-    prop_set_float: *const fn (?*Env, ?*Map, [*c]const u8, f64, c_int) callconv(cc) c_int,
-    prop_set_data: *const fn (?*Env, ?*Map, [*c]const u8, [*c]const u8, c_int, c_int) callconv(cc) c_int,
-    prop_set_int_array: *const fn (?*Env, ?*Map, [*c]const u8, [*c]const i64, c_int) callconv(cc) c_int,
-    prop_set_float_array: *const fn (?*Env, ?*Map, [*c]const u8, [*c]const f64, c_int) callconv(cc) c_int,
-    release_clip: *const fn (?*Clip) callconv(cc) void,
-    set_to_clip: *const fn (?*Val, ?*Clip) callconv(cc) void,
-    add_function: *const fn (?*Env, [*c]const u8, [*c]const u8, ApplyFn, ?*anyopaque) callconv(cc) c_int,
-    save_string: *const fn (?*Env, [*c]const u8, c_int) callconv(cc) [*c]u8,
-};
-var api: Api = undefined;
-var api_ok = false;
-
-/// Bind every needed loader symbol. The V8 frame-property entry points are
-/// loaded OPTIONALLY by avisynth_c.h (AVSC_LOAD_FUNC_OPT) and are null on
-/// pre-3.6 hosts — unwrapping them blindly would crash the host at plugin
-/// load, so a single missing symbol aborts the bind instead.
-fn loadApi() bool {
-    const L = g_lib.?;
-    inline for (@typeInfo(Api).@"struct".fields) |f| {
-        const sym = @field(L, "avs_" ++ f.name) orelse return false;
-        @field(api, f.name) = @ptrCast(sym);
-    }
-    return true;
-}
+/// The loaded C API function table. Set in plugin init before any filter
+/// code can run; `getApi` guarantees every function listed in
+/// `required_functions` is non-null.
+var api: *const avs.AvsApi = undefined;
 
 const FilterData = struct {
     dec: *core_mod.Decoder,
@@ -75,12 +36,14 @@ const FilterData = struct {
 };
 
 // --- AVS_Value helpers (plain memory reads/writes, no ABI crossing) --------
+// Kept hand-rolled instead of the header's avs_as_* inlines: these also accept
+// the V11 64-bit payloads ('l' long, 'd' double) that hosts may hand us.
 
-fn argAt(args: *const Val, i: usize) Val {
+fn argAt(args: Val, i: usize) Val {
     if (args.type == 'a' and i < @as(usize, @intCast(args.array_size))) {
         return args.d.array[i];
     }
-    if (i == 0) return args.*;
+    if (i == 0) return args;
     var v: Val = std.mem.zeroes(Val);
     v.type = 'v';
     return v;
@@ -113,10 +76,50 @@ fn asFloat(v: Val) ?f64 {
     };
 }
 
-fn setErrorVal(env: ?*Env, out: *Val, msg: []const u8) void {
-    out.* = std.mem.zeroes(Val);
-    out.type = 'e';
-    out.d.string = api.save_string(env, msg.ptr, @intCast(msg.len));
+/// Error AVS_Value with the message copied into environment-owned storage
+/// (stack-formatted messages must not escape by pointer).
+fn errorVal(env: ?*Env, msg: []const u8) Val {
+    var v: Val = std.mem.zeroes(Val);
+    v.type = 'e';
+    v.d.string = api.avs_save_string.?(env, msg.ptr, @intCast(msg.len));
+    return v;
+}
+
+// --- plugin module directory -------------------------------------------------
+
+var module_anchor: u8 = 0;
+
+extern "kernel32" fn GetModuleHandleExW(
+    dwFlags: windows.DWORD,
+    lpModuleName: ?*const anyopaque,
+    phModule: *windows.HMODULE,
+) callconv(.winapi) c_int;
+
+extern "kernel32" fn GetModuleFileNameW(
+    hModule: ?windows.HMODULE,
+    lpFilename: [*]u16,
+    nSize: windows.DWORD,
+) callconv(.winapi) windows.DWORD;
+
+const GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT: windows.DWORD = 0x2;
+const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: windows.DWORD = 0x4;
+
+/// Directory containing this DLL (for the BlackmagicRawAPI search path).
+/// Wide API + UTF-8 conversion: the ANSI variant garbles non-ASCII install
+/// paths, which then fail the runtime search. The loader consumes UTF-8.
+fn moduleDir(buf: []u8) ?[]const u8 {
+    var mod: windows.HMODULE = undefined;
+    if (GetModuleHandleExW(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        &module_anchor,
+        &mod,
+    ) == 0) return null;
+    var wbuf: [windows.MAX_PATH]u16 = undefined;
+    const wn = GetModuleFileNameW(mod, &wbuf, wbuf.len);
+    if (wn == 0 or wn >= wbuf.len) return null;
+    const n = std.unicode.utf16LeToUtf8(buf, wbuf[0..wn]) catch return null;
+    const sep = std.mem.lastIndexOfAny(u8, buf[0..n], "\\/") orelse return null;
+    return buf[0..sep];
 }
 
 // --- frame properties -------------------------------------------------------
@@ -124,11 +127,11 @@ fn setErrorVal(env: ?*Env, out: *Val, msg: []const u8) void {
 fn propSetMeta(env: ?*Env, map: ?*Map, name: [:0]const u8, value: *const core_mod.MetaValue) void {
     switch (value.*) {
         .empty => {},
-        .int => |i| _ = api.prop_set_int(env, map, name.ptr, i, 0),
-        .float => |f| _ = api.prop_set_float(env, map, name.ptr, f, 0),
-        .string => |s| _ = api.prop_set_data(env, map, name.ptr, s.ptr, @intCast(s.len), 0),
-        .int_array => |a| _ = api.prop_set_int_array(env, map, name.ptr, a.ptr, @intCast(a.len)),
-        .float_array => |a| _ = api.prop_set_float_array(env, map, name.ptr, a.ptr, @intCast(a.len)),
+        .int => |i| _ = api.avs_prop_set_int.?(env, map, name.ptr, i, 0),
+        .float => |f| _ = api.avs_prop_set_float.?(env, map, name.ptr, f, 0),
+        .string => |s| _ = api.avs_prop_set_data.?(env, map, name.ptr, s.ptr, @intCast(s.len), 0),
+        .int_array => |a| _ = api.avs_prop_set_int_array.?(env, map, name.ptr, a.ptr, @intCast(a.len)),
+        .float_array => |a| _ = api.avs_prop_set_float_array.?(env, map, name.ptr, a.ptr, @intCast(a.len)),
     }
 }
 
@@ -140,7 +143,7 @@ fn propSetList(env: ?*Env, map: ?*Map, list: *const core_mod.meta.PropList) void
 
 // --- filter callbacks --------------------------------------------------------
 
-fn getFrame(fi_opt: [*c]FI, n: c_int) callconv(cc) ?*VF {
+fn getFrame(fi_opt: [*c]FI, n: c_int) callconv(.c) [*c]VF {
     const fi: *FI = fi_opt;
     const d: *FilterData = @ptrCast(@alignCast(fi.user_data));
 
@@ -149,10 +152,11 @@ fn getFrame(fi_opt: [*c]FI, n: c_int) callconv(cc) ?*VF {
         return null;
     }
 
-    const frame = api.new_video_frame_a(fi.env, &fi.vi, c.AVS_FRAME_ALIGN) orelse {
+    const frame = api.avs_new_video_frame_a.?(fi.env, &fi.vi, c.AVS_FRAME_ALIGN);
+    if (frame == null) {
         fi.@"error" = "BRAWSource: failed to allocate frame";
         return null;
-    };
+    }
 
     const planes = [4]c_int{ c.AVS_PLANAR_R, c.AVS_PLANAR_G, c.AVS_PLANAR_B, c.AVS_PLANAR_A };
     var dest: core_mod.formats.Dest = .{
@@ -163,36 +167,36 @@ fn getFrame(fi_opt: [*c]FI, n: c_int) callconv(cc) ?*VF {
     };
     const nplanes: usize = 3;
     for (0..nplanes) |i| {
-        dest.planes[i] = api.get_write_ptr_p(frame, planes[i]);
-        dest.strides[i] = @intCast(api.get_pitch_p(frame, planes[i]));
+        dest.planes[i] = api.avs_get_write_ptr_p.?(frame, planes[i]);
+        dest.strides[i] = @intCast(api.avs_get_pitch_p.?(frame, planes[i]));
     }
 
     var fm: core_mod.FrameMeta = .{};
     defer fm.deinit(allocator);
     d.dec.decodeFrame(@intCast(n), &dest, &fm) catch |e| {
-        api.release_video_frame(frame);
+        api.avs_release_video_frame.?(frame);
         var buf: [512]u8 = undefined;
         const msg = core_mod.decoder.formatDecodeError(&buf, "BRAWSource", e, n, &fm);
-        fi.@"error" = api.save_string(fi.env, msg.ptr, @intCast(msg.len));
+        fi.@"error" = api.avs_save_string.?(fi.env, msg.ptr, @intCast(msg.len));
         return null;
     };
 
-    const map = api.get_frame_props_rw(fi.env, frame);
-    _ = api.prop_set_int(fi.env, map, "_Matrix", 0, 0);
-    _ = api.prop_set_int(fi.env, map, "_ColorRange", 0, 0); // AviSynth: 0 = full
-    _ = api.prop_set_int(fi.env, map, "_FieldBased", 0, 0);
-    if (d.dec.info.cicp_transfer) |t| _ = api.prop_set_int(fi.env, map, "_Transfer", t, 0);
-    if (d.dec.info.cicp_primaries) |p| _ = api.prop_set_int(fi.env, map, "_Primaries", p, 0);
-    _ = api.prop_set_int(fi.env, map, "BRAWSidecarAttached", @intFromBool(d.dec.info.sidecar_attached), 0);
-    _ = api.prop_set_int(fi.env, map, "_DurationNum", d.fps.den, 0);
-    _ = api.prop_set_int(fi.env, map, "_DurationDen", d.fps.num, 0);
+    const map = api.avs_get_frame_props_rw.?(fi.env, frame);
+    _ = api.avs_prop_set_int.?(fi.env, map, "_Matrix", 0, 0);
+    _ = api.avs_prop_set_int.?(fi.env, map, "_ColorRange", 0, 0); // AviSynth: 0 = full
+    _ = api.avs_prop_set_int.?(fi.env, map, "_FieldBased", 0, 0);
+    if (d.dec.info.cicp_transfer) |t| _ = api.avs_prop_set_int.?(fi.env, map, "_Transfer", t, 0);
+    if (d.dec.info.cicp_primaries) |p| _ = api.avs_prop_set_int.?(fi.env, map, "_Primaries", p, 0);
+    _ = api.avs_prop_set_int.?(fi.env, map, "BRAWSidecarAttached", @intFromBool(d.dec.info.sidecar_attached), 0);
+    _ = api.avs_prop_set_int.?(fi.env, map, "_DurationNum", d.fps.den, 0);
+    _ = api.avs_prop_set_int.?(fi.env, map, "_DurationDen", d.fps.num, 0);
     const abs_time = @as(f64, @floatFromInt(n)) * @as(f64, @floatFromInt(d.fps.den)) / @as(f64, @floatFromInt(d.fps.num));
-    _ = api.prop_set_float(fi.env, map, "_AbsoluteTime", abs_time, 0);
+    _ = api.avs_prop_set_float.?(fi.env, map, "_AbsoluteTime", abs_time, 0);
     if (fm.timecode) |tc| {
-        _ = api.prop_set_data(fi.env, map, "BRAWTimecode", tc.ptr, @intCast(tc.len), 0);
+        _ = api.avs_prop_set_data.?(fi.env, map, "BRAWTimecode", tc.ptr, @intCast(tc.len), 0);
     }
     if (fm.sensor_rate) |sr| {
-        _ = api.prop_set_float(fi.env, map, "BRAWSensorRate", if (sr[1] != 0) sr[0] / sr[1] else sr[0], 0);
+        _ = api.avs_prop_set_float.?(fi.env, map, "BRAWSensorRate", if (sr[1] != 0) sr[0] / sr[1] else sr[0], 0);
     }
     propSetList(fi.env, map, &d.dec.clip_props);
     propSetList(fi.env, map, &d.dec.clip_props_all);
@@ -202,13 +206,13 @@ fn getFrame(fi_opt: [*c]FI, n: c_int) callconv(cc) ?*VF {
     return frame;
 }
 
-fn getParity(fi: [*c]FI, n: c_int) callconv(cc) c_int {
+fn getParity(fi: [*c]FI, n: c_int) callconv(.c) c_int {
     _ = fi;
     _ = n;
     return 0;
 }
 
-fn getAudio(fi_opt: [*c]FI, buf_opt: ?*anyopaque, start: i64, count: i64) callconv(cc) c_int {
+fn getAudio(fi_opt: [*c]FI, buf_opt: ?*anyopaque, start: i64, count: i64) callconv(.c) c_int {
     const fi: *FI = fi_opt;
     const d: *FilterData = @ptrCast(@alignCast(fi.user_data));
     const buf: [*]u8 = @ptrCast(buf_opt orelse return -1);
@@ -235,7 +239,7 @@ fn getAudio(fi_opt: [*c]FI, buf_opt: ?*anyopaque, start: i64, count: i64) callco
     return 0;
 }
 
-fn freeFilter(fi_opt: [*c]FI) callconv(cc) void {
+fn freeFilter(fi_opt: [*c]FI) callconv(.c) void {
     const fi: *FI = fi_opt;
     if (fi.user_data) |ud| {
         const d: *FilterData = @ptrCast(@alignCast(ud));
@@ -271,39 +275,33 @@ const params_string =
     "[gamma]s[gamut]s[colorscience]i[highlightrecovery]b[gamutcompression]b" ++
     "[allmetaprops]b[threads]i[libpath]s";
 
-export fn bsrc_create_impl(env: ?*Env, args: *const Val, out: *Val, user_data: ?*anyopaque) void {
+fn createBRAWSource(env: ?*Env, args: Val, user_data: ?*anyopaque) callconv(.c) Val {
     _ = user_data;
 
-    const source = asStr(argAt(args, arg_source)) orelse {
-        setErrorVal(env, out, "BRAWSource: source path is required");
-        return;
-    };
+    const source = asStr(argAt(args, arg_source)) orelse
+        return errorVal(env, "BRAWSource: source path is required");
 
     const depth = core_mod.formats.resolveDepth(
         asInt(argAt(args, arg_bitdepth)),
         asBool(argAt(args, arg_fp)),
     ) catch |e| {
-        setErrorVal(env, out, switch (e) {
+        return errorVal(env, switch (e) {
             error.NoFloat8 => "BRAWSource: there is no 8-bit float format",
             error.BadBitdepth => "BRAWSource: bitdepth must be 8, 16 or 32",
             error.FpRequiresBitdepth => "BRAWSource: fp requires bitdepth",
         });
-        return;
     };
     if (depth) |dep| {
         if (dep == .f16) {
-            setErrorVal(env, out, "BRAWSource: 16-bit float is not supported by AviSynth (use bitdepth=16 or 32)");
-            return;
+            return errorVal(env, "BRAWSource: 16-bit float is not supported by AviSynth (use bitdepth=16 or 32)");
         }
     }
     const want_audio = asBool(argAt(args, arg_audio)) orelse true;
 
     var scale: core_mod.decoder.Scale = .full;
     if (asInt(argAt(args, arg_scale))) |s| {
-        scale = core_mod.decoder.Scale.fromInt(s) orelse {
-            setErrorVal(env, out, "BRAWSource: scale must be 1, 2, 4 or 8");
-            return;
-        };
+        scale = core_mod.decoder.Scale.fromInt(s) orelse
+            return errorVal(env, "BRAWSource: scale must be 1, 2, 4 or 8");
     }
 
     const override_err_msg = struct {
@@ -322,31 +320,22 @@ export fn bsrc_create_impl(env: ?*Env, args: *const Val, out: *Val, user_data: ?
         asInt(argAt(args, arg_tint)),
         asFloat(argAt(args, arg_exposure)),
         asInt(argAt(args, arg_iso)),
-    ) catch |e| {
-        setErrorVal(env, out, override_err_msg(e));
-        return;
-    };
+    ) catch |e| return errorVal(env, override_err_msg(e));
     const clip_overrides = core_mod.decoder.clipOverridesFromParams(
         asStr(argAt(args, arg_gamma)),
         asStr(argAt(args, arg_gamut)),
         asInt(argAt(args, arg_colorscience)),
         asBool(argAt(args, arg_highlightrecovery)),
         asBool(argAt(args, arg_gamutcompression)),
-    ) catch |e| {
-        setErrorVal(env, out, override_err_msg(e));
-        return;
-    };
+    ) catch |e| return errorVal(env, override_err_msg(e));
 
     const collect_all = asBool(argAt(args, arg_allmetaprops)) orelse false;
-    const threads: u32 = if (asInt(argAt(args, arg_threads))) |t| std.math.cast(u32, t) orelse {
-        setErrorVal(env, out, "BRAWSource: threads must be >= 0");
-        return;
-    } else 0;
+    const threads: u32 = if (asInt(argAt(args, arg_threads))) |t| std.math.cast(u32, t) orelse
+        return errorVal(env, "BRAWSource: threads must be >= 0") else 0;
     const libpath = asStr(argAt(args, arg_libpath));
 
-    var dir_buf: [4096]u8 = undefined;
-    const dir_len = bsrc_module_dir(&dir_buf, dir_buf.len);
-    const plugin_dir: ?[]const u8 = if (dir_len > 0) dir_buf[0..@intCast(dir_len)] else null;
+    var dir_buf: [1024]u8 = undefined;
+    const plugin_dir = moduleDir(&dir_buf);
 
     var err_detail: ?[]u8 = null;
     const dec = core_mod.Decoder.open(allocator, source, .{
@@ -367,33 +356,29 @@ export fn bsrc_create_impl(env: ?*Env, args: *const Val, out: *Val, user_data: ?
             if (err_detail != null) " - " else "",
             if (err_detail) |ed| ed else "",
         }) catch "BRAWSource: open failed";
-        setErrorVal(env, out, msg);
-        return;
+        return errorVal(env, msg);
     };
 
     const info = dec.info;
     if (info.frame_count == 0 or info.frame_count > std.math.maxInt(c_int)) {
         dec.close();
-        setErrorVal(env, out, "BRAWSource: clip has no (or too many) frames");
-        return;
+        return errorVal(env, "BRAWSource: clip has no (or too many) frames");
     }
 
     const d = allocator.create(FilterData) catch {
         dec.close();
-        setErrorVal(env, out, "BRAWSource: out of memory");
-        return;
+        return errorVal(env, "BRAWSource: out of memory");
     };
 
-    var fi: ?*FI = null;
+    var fi: [*c]FI = null;
     var child: Val = std.mem.zeroes(Val);
     child.type = 'v';
-    const clip = bsrc_new_c_filter(env, &fi, &child, 0) orelse {
+    const clip = api.avs_new_c_filter.?(env, &fi, child, 0) orelse {
         dec.close();
         allocator.destroy(d);
-        setErrorVal(env, out, "BRAWSource: avs_new_c_filter failed");
-        return;
+        return errorVal(env, "BRAWSource: avs_new_c_filter failed");
     };
-    const f = fi.?;
+    const f: *FI = fi;
 
     var au_info: ?core_mod.decoder.AudioInfo = null;
     if (want_audio) au_info = info.audio;
@@ -434,44 +419,63 @@ export fn bsrc_create_impl(env: ?*Env, args: *const Val, out: *Val, user_data: ?
             // for the audio track and it exists but we can't represent it
             d.dec.close();
             allocator.destroy(d);
-            api.release_clip(clip);
-            setErrorVal(env, out, "BRAWSource: unsupported audio bit depth (use audio=false to skip the audio track)");
-            return;
+            api.avs_release_clip.?(clip);
+            return errorVal(env, "BRAWSource: unsupported audio bit depth (use audio=false to skip the audio track)");
         }
     }
 
     f.user_data = d;
-    f.get_frame = @ptrCast(&getFrame);
-    f.get_parity = @ptrCast(&getParity);
-    f.free_filter = @ptrCast(&freeFilter);
+    f.get_frame = &getFrame;
+    f.get_parity = &getParity;
+    f.free_filter = &freeFilter;
     if (f.vi.audio_samples_per_second != 0) {
-        f.get_audio = @ptrCast(&getAudio);
+        f.get_audio = &getAudio;
     }
 
-    api.set_to_clip(out, clip);
-    api.release_clip(clip);
+    var out: Val = std.mem.zeroes(Val);
+    api.avs_set_to_clip.?(&out, clip);
+    api.avs_release_clip.?(clip);
+    return out;
 }
 
 // --- plugin init ---------------------------------------------------------------
 
+// V8 floor (AviSynth+ 3.6+): every call path needs the frame-property API.
+const REQUIRED_INTERFACE_VERSION: c_int = 8;
+const REQUIRED_BUGFIX_VERSION: c_int = 0;
+
+// Everything called through `api` above. Loading fails if any is missing
+// from the avisynth library; the rest of the table loads as optional.
+const required_functions = [_][*:0]const u8{
+    "avs_add_function",
+    "avs_get_frame_props_rw",
+    "avs_get_pitch_p",
+    "avs_get_write_ptr_p",
+    "avs_new_c_filter",
+    "avs_new_video_frame_a",
+    "avs_prop_set_data",
+    "avs_prop_set_float",
+    "avs_prop_set_float_array",
+    "avs_prop_set_int",
+    "avs_prop_set_int_array",
+    "avs_release_clip",
+    "avs_release_video_frame",
+    "avs_save_string",
+    "avs_set_to_clip",
+};
+
 fn pluginInit(env: ?*Env) [*c]const u8 {
-    if (g_lib == null) {
-        g_lib = bsrc_load_avs_library();
-        if (g_lib == null) return "BRAWSource: failed to load the AviSynth library";
-    }
-    if (!api_ok) api_ok = loadApi();
-    if (!api_ok) {
-        // don't register the filter: every call path needs the V8 API
-        return "BRAWSource: this AviSynth host lacks the interface V8 frame-property API (AviSynth+ 3.6 or newer required)";
-    }
-    _ = api.add_function(env, "BRAWSource", params_string, @ptrCast(@alignCast(bsrc_apply_func().?)), null);
+    const e = env orelse return "BRAWSource: plugin init requires a script environment";
+    api = avs.getApi(e, REQUIRED_INTERFACE_VERSION, REQUIRED_BUGFIX_VERSION, &required_functions) catch
+        return avs.getLastError().ptr;
+    _ = api.avs_add_function.?(e, "BRAWSource", params_string, &createBRAWSource, null);
     return "Blackmagic RAW source";
 }
 
-export fn avisynth_c_plugin_init(env: ?*Env) callconv(cc) [*c]const u8 {
+export fn avisynth_c_plugin_init(env: ?*Env) callconv(.c) [*c]const u8 {
     return pluginInit(env);
 }
 
-export fn avisynth_c_plugin_init2(env: ?*Env) callconv(cc) [*c]const u8 {
+export fn avisynth_c_plugin_init2(env: ?*Env) callconv(.c) [*c]const u8 {
     return pluginInit(env);
 }

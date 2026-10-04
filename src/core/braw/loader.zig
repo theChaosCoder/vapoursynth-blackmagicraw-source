@@ -79,7 +79,7 @@ fn pathExists(path: [:0]const u8) bool {
 }
 
 fn isDir(path: []const u8) bool {
-    const z = std.heap.c_allocator.dupeZ(u8, path) catch return false;
+    const z = std.heap.c_allocator.dupeSentinel(u8, path, 0) catch return false;
     defer std.heap.c_allocator.free(z);
     if (api.is_windows) {
         const w = std.unicode.utf8ToUtf16LeAllocZ(std.heap.c_allocator, z) catch return false;
@@ -141,7 +141,7 @@ pub fn candidatePaths(
             if (isDir(base)) {
                 try l.append(g, try std.fs.path.joinZ(g, &.{ base, lib_file_name }));
             } else {
-                try l.append(g, try g.dupeZ(u8, base));
+                try l.append(g, try g.dupeSentinel(u8, base, 0));
             }
         }
     }.f;
@@ -222,7 +222,7 @@ pub fn acquire(
         if (!pathExists(p)) continue;
         if (dlopenAbs(p)) |h| {
             handle = h;
-            loaded_path = process_gpa.dupeZ(u8, p) catch return error.OutOfMemory;
+            loaded_path = process_gpa.dupeSentinel(u8, p, 0) catch return error.OutOfMemory;
             break;
         }
     }

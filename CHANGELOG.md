@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- Require Zig 0.17.0 and update `vapoursynth-zig` to revision `b87ff61`.
+  Native Linux builds explicitly select the ABI when pinning glibc,
+  as required by Zig 0.17's versioned target triples.
+- Vendor current `avisynth-zig` (`ec20bfa`) with its C import migrated to
+  Zig 0.17's build-time `translate-c`. Update AviSynth+ headers to
+  `3866da1`; the dynamic loader remains at the current 1.4.0 release.
+- Update the Python build backend to Hatchling 1.32.4 or newer.
+- Update Blackmagic RAW SDK headers and bundled runtimes from 5.1 to 6.0,
+  including the changed codec/device/clip vtables and audio callback slot.
+  Older runtimes are rejected before incompatible methods are called.
+- macOS release zips now require 13.4; wheels use `macosx_14_0` because
+  pip cannot represent a 13.4 minimum. Linux remains glibc 2.17+.
+- Pin the development environment to VapourSynth 81rc1, NumPy 2.5.3,
+  BestSource 22, FFMS2 5.2.1 and Hatchling 1.32.4.
+- The AviSynth plugin now uses the `avisynth-zig` binding by dnjulek
+  (which loads the C API at runtime via the Asd-g AviSynth+ dynamic
+  loader) instead of the hand-rolled `avisynth_c.h` binding. The vendored
+  AviSynth headers (`vendor/avisynth_sdk/`), the C loader shim and the
+  by-value `AVS_Value` trampoline are gone; `exports.def` too (x64
+  exports are undecorated). Behavior is unchanged: Windows x64,
+  AviSynth+ 3.6+ (interface V8, now checked explicitly at plugin init).
+
 ## 0.4.0 — 2026-07-16
 
 ### Added

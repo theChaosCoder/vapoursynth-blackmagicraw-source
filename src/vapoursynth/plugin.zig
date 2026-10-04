@@ -262,8 +262,8 @@ fn audioCreate(in_map: ?*const vs.Map, out_map: ?*vs.Map, user_data: ?*anyopaque
     // channel layout: mono = front center, stereo = FL|FR, otherwise the
     // first N channel positions
     const layout: u64 = switch (au.channels) {
-        1 => 1 << @intFromEnum(vs.AudioChannels.FrontCenter),
-        2 => (1 << @intFromEnum(vs.AudioChannels.FrontLeft)) | (1 << @intFromEnum(vs.AudioChannels.FrontRight)),
+        1 => 1 << @backingInt(vs.AudioChannels.FrontCenter),
+        2 => (1 << @backingInt(vs.AudioChannels.FrontLeft)) | (1 << @backingInt(vs.AudioChannels.FrontRight)),
         else => (@as(u64, 1) << @intCast(au.channels)) - 1,
     };
 

@@ -24,22 +24,18 @@ fn addAvsLib(
     target: std.Build.ResolvedTarget, // always Windows x64, CPU model may vary
     optimize: std.builtin.OptimizeMode,
 ) *std.Build.Step.Compile {
+    // avisynth-zig carries the translated avisynth_c.h module plus the Asd-g C++
+    // dynamic loader (and link_libcpp) — addImport is all that's needed.
+    const avs_dep = b.dependency("avisynth", .{ .target = target, .optimize = optimize });
     const mod = b.createModule(.{
         .root_source_file = b.path("src/avisynth/plugin.zig"),
         .target = target,
         .optimize = optimize,
     });
+    mod.addImport("avisynth", avs_dep.module("avisynth"));
     mod.addImport("core", core_mod);
     mod.link_libc = true;
-    mod.addIncludePath(b.path("vendor/avisynth_sdk"));
-    mod.addIncludePath(b.path("src/avisynth"));
-    mod.addCSourceFile(.{
-        .file = b.path("src/avisynth/avs_loader.c"),
-        .flags = &.{"-DAVSC_NO_DECLSPEC"},
-    });
-    const lib = b.addLibrary(.{ .name = "BRAWSource", .linkage = .dynamic, .root_module = mod });
-    lib.win32_module_definition = b.path("src/avisynth/exports.def");
-    return lib;
+    return b.addLibrary(.{ .name = "BRAWSource", .linkage = .dynamic, .root_module = mod });
 }
 
 fn installTo(b: *std.Build, lib: *std.Build.Step.Compile, dir: []const u8) *std.Build.Step.InstallArtifact {
@@ -53,6 +49,8 @@ pub fn build(b: *std.Build) void {
     // self-hosted linker, and pinning glibc keeps builds reproducible.
     if (target.query.isNative() and target.result.os.tag == .linux and target.result.abi == .gnu) {
         var q = target.query;
+        // Zig 0.17's versioned target triple requires an explicit ABI.
+        q.abi = target.result.abi;
         q.glibc_version = target.result.os.version_range.linux.glibc;
         target = b.resolveTargetQuery(q);
     }
@@ -114,19 +112,19 @@ pub fn build(b: *std.Build) void {
     // x86_64 ships twice: baseline (SSE2, runs on anything) and -v3 (AVX2 +
     // F16C, CPUs from ~2013) — the pixel copy loops vectorize far better
     // under v3 (pshufb de-interleave, hardware f32->f16 instead of a libcall
-    // per sample). Intel macOS gets ivybridge (AVX + F16C, no AVX2): the Mac
-    // Pro 2013 is the oldest machine that runs a macOS the SDK supports.
+    // per sample). Intel macOS gets a conservative ivybridge CPU baseline
+    // (AVX + F16C, no AVX2); the OS floor is set separately below.
     const release_targets = [_]struct { q: std.Target.Query, label: []const u8 }{
         // glibc pinned old for broad distro compatibility (dlopen only)
         .{ .q = .{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu, .glibc_version = .{ .major = 2, .minor = 17, .patch = 0 } }, .label = "release/vapoursynth-linux-x86_64" },
         .{ .q = .{ .cpu_arch = .x86_64, .cpu_model = v3_model, .os_tag = .linux, .abi = .gnu, .glibc_version = .{ .major = 2, .minor = 17, .patch = 0 } }, .label = "release/vapoursynth-linux-x86_64-v3" },
         .{ .q = .{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu }, .label = "release/vapoursynth-windows-x86_64" },
         .{ .q = .{ .cpu_arch = .x86_64, .cpu_model = v3_model, .os_tag = .windows, .abi = .gnu }, .label = "release/vapoursynth-windows-x86_64-v3" },
-        // macOS floor = 12.0: the bundled BRAW 5.1 runtime is built with
-        // minos 12.0, and Zig's default (13.0) would contradict the wheel
-        // platform tags (macosx_12_0). Keep all three in sync.
-        .{ .q = .{ .cpu_arch = .x86_64, .cpu_model = .{ .explicit = &std.Target.x86.cpu.ivybridge }, .os_tag = .macos, .os_version_min = .{ .semver = .{ .major = 12, .minor = 0, .patch = 0 } } }, .label = "release/vapoursynth-macos-x86_64" },
-        .{ .q = .{ .cpu_arch = .aarch64, .os_tag = .macos, .os_version_min = .{ .semver = .{ .major = 12, .minor = 0, .patch = 0 } } }, .label = "release/vapoursynth-macos-arm64" },
+        // BRAW 6.0 requires macOS 13.4. Wheels use macosx_14_0 because
+        // pip only expresses major-version floors on macOS 11 and newer;
+        // the release zips also support 13.4/13.5/13.6.
+        .{ .q = .{ .cpu_arch = .x86_64, .cpu_model = .{ .explicit = &std.Target.x86.cpu.ivybridge }, .os_tag = .macos, .os_version_min = .{ .semver = .{ .major = 13, .minor = 4, .patch = 0 } } }, .label = "release/vapoursynth-macos-x86_64" },
+        .{ .q = .{ .cpu_arch = .aarch64, .os_tag = .macos, .os_version_min = .{ .semver = .{ .major = 13, .minor = 4, .patch = 0 } } }, .label = "release/vapoursynth-macos-arm64" },
     };
     const release = b.step("release", "Build all release artifacts (ReleaseFast)");
     // releases must never ship with failing unit tests

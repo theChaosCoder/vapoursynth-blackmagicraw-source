@@ -1,5 +1,5 @@
 /* -LICENSE-START-
-** Copyright (c) 2025 Blackmagic Design
+** Copyright (c) 2026 Blackmagic Design
 **
 ** Permission is hereby granted, free of charge, to any person or organization
 ** obtaining a copy of the software and accompanying documentation covered by
@@ -44,6 +44,7 @@ library BlackmagicRawAPI
 
 // Type Declarations
 
+typedef struct { void* iovBase; unsigned long long iovLen; } BmdIoVec;
 typedef SAFEARRAY SafeArray;
 typedef SAFEARRAYBOUND SafeArrayBound;
 
@@ -163,7 +164,10 @@ typedef [v1_enum] enum _BlackmagicRawClipProcessingAttribute {
     blackmagicRawClipProcessingAttributeSidecarPost3DLUTTitle    = /* 'sclt' */ 0x73636C74,	// string
     blackmagicRawClipProcessingAttributeSidecarPost3DLUTSize     = /* 'scls' */ 0x73636C73,	// u16
     blackmagicRawClipProcessingAttributeSidecarPost3DLUTData     = /* 'scld' */ 0x73636C64,	// float array, size*size*size*3 elements
-    blackmagicRawClipProcessingAttributeGamutCompressionEnable   = /* 'gace' */ 0x67616365	// u16, 0=disabled, 1=enabled
+    blackmagicRawClipProcessingAttributeGamutCompressionEnable   = /* 'gace' */ 0x67616365,	// u16, 0=disabled, 1=enabled
+    blackmagicRawClipProcessingAttributeLensShadingEnable        = /* 'shde' */ 0x73686465,	// u16
+    blackmagicRawClipProcessingAttributeLensDistortionCorrectionEnable = /* 'dice' */ 0x64696365,	// u16
+    blackmagicRawClipProcessingAttributeLensChromaticAberrationCorrectionEnable = /* 'cace' */ 0x63616365	// u16
 } BlackmagicRawClipProcessingAttribute;
 
 /* Enum BlackmagicRawFrameProcessingAttribute - Variant types that may be stored as metadata */
@@ -264,9 +268,12 @@ interface IBlackmagicRawJob;
 interface IBlackmagicRawReadJobHints;
 interface IBlackmagicRawCallback;
 interface IBlackmagicRawClipAudio;
+interface IBlackmagicRawFilesystem;
+interface IBlackmagicRawFile;
 interface IBlackmagicRawClipAccelerometerMotion;
 interface IBlackmagicRawClipGyroscopeMotion;
 interface IBlackmagicRawClipPDAFData;
+interface IBlackmagicRawAudioBuffer;
 interface IBlackmagicRawFrame;
 interface IBlackmagicRawFrameEx;
 interface IBlackmagicRawFrameMultiVideo;
@@ -282,12 +289,14 @@ interface IBlackmagicRawClipResolutions;
 
 [
     object,
-    uuid(558ABA39-B344-4E9B-A484-116CF2A4B5C6),
+    uuid(C25C15E2-D1D0-4743-9EA8-F21F69751AF3),
     helpstring("A single codec instance")
 ] interface IBlackmagicRaw : IUnknown
 {
-    HRESULT OpenClip ([in] BSTR fileName, [out] IBlackmagicRawClip** clip);
-    HRESULT OpenClipWithGeometry ([in] BSTR fileName, [in] IBlackmagicRawClipGeometry* geometry, [out] IBlackmagicRawClip** clip);
+    HRESULT OpenClip ([in] BSTR filePath, [out] IBlackmagicRawClip** clip);
+    HRESULT OpenClipWithGeometry ([in] BSTR filePath, [in] IBlackmagicRawClipGeometry* geometry, [out] IBlackmagicRawClip** clip);
+    HRESULT OpenClipFromFile ([in] IBlackmagicRawFile* brawFile, [out] IBlackmagicRawClip** clip);
+    HRESULT OpenClipFromFileWithGeometry ([in] IBlackmagicRawFile* brawFile, [in] IBlackmagicRawClipGeometry* geometry, [out] IBlackmagicRawClip** clip);
     HRESULT SetCallback ([in] IBlackmagicRawCallback* callback);
     HRESULT PreparePipeline ([in] BlackmagicRawPipeline pipeline, [in] void* pipelineContext, [in] void* pipelineCommandQueue, [in] void* userData /* optional */);	// Asynchronously prepares the current pipeline
     HRESULT PreparePipelineForDevice ([in] IBlackmagicRawPipelineDevice* pipelineDevice, [in] void* userData /* optional */);	// Asynchronously prepares the current pipeline
@@ -352,7 +361,7 @@ interface IBlackmagicRawClipResolutions;
 
 [
     object,
-    uuid(5C7B0A9B-CF2C-4AB3-84C1-E1C7902360C8),
+    uuid(078F1902-C143-4A49-A3C7-3408C755100A),
     helpstring("")
 ] interface IBlackmagicRawPipelineDevice : IUnknown
 {
@@ -361,6 +370,7 @@ interface IBlackmagicRawClipResolutions;
     HRESULT GetInstructionSet ([out] BlackmagicRawInstructionSet* instructionSet);
     HRESULT GetIndex ([out] unsigned int* deviceIndex);
     HRESULT GetName ([out] BSTR* deviceName);
+    HRESULT GetUniqueIdentifier ([out] unsigned long long* uniqueIdentifier);
     HRESULT GetInterop ([out] BlackmagicRawInterop* interop);
     HRESULT GetPipeline ([out] BlackmagicRawPipeline* pipeline, [out] void** context, [out] void** commandQueue);
     HRESULT GetPipelineName ([out] BSTR* pipelineName);
@@ -465,7 +475,7 @@ interface IBlackmagicRawClipResolutions;
 
 [
     object,
-    uuid(1F53C8AE-2295-4C8E-B17F-5931F4F146AC),
+    uuid(7E5806E1-40B3-4DAD-8D03-5E294E65AC61),
     helpstring("Clip attributes used during processing")
 ] interface IBlackmagicRawClipProcessingAttributes : IUnknown
 {
@@ -475,6 +485,10 @@ interface IBlackmagicRawClipResolutions;
     HRESULT GetClipAttributeList ([in] BlackmagicRawClipProcessingAttribute attribute, [out] VARIANT* array /* optional */, [out] unsigned int* arrayElementCount /* optional */, [out] BOOL* isReadOnly);
     HRESULT GetISOList ([out] unsigned int* array /* optional */, [in, out] unsigned int* arrayElementCount /* optional */, [out] BOOL* isReadOnly);
     HRESULT GetPost3DLUT ([out] IBlackmagicRawPost3DLUT** lut);
+    HRESULT GetSidecarPost3DLUT ([out] IBlackmagicRawPost3DLUT** lut);
+    HRESULT SetSidecarPost3DLUT ([in] BSTR name, [in] BSTR title, [in] unsigned short size, [in] VARIANT* data);
+    HRESULT GetEmbeddedPost3DLUT ([out] IBlackmagicRawPost3DLUT** lut);
+    HRESULT SetEmbeddedPost3DLUT ([in] BSTR name, [in] BSTR title, [in] unsigned short size, [in] VARIANT* data);
 };
 
 /* Interface IBlackmagicRawFrameProcessingAttributes - Frame attributes used during processing */
@@ -506,7 +520,8 @@ interface IBlackmagicRawClipResolutions;
     HRESULT GetResourceGPU ([in] void* context, [in] void* commandQueue, [out] BlackmagicRawResourceType* type, [out] void** resource);
     HRESULT GetResourceCPU ([out] void** resource);
     HRESULT GetResourceSizeBytes ([out] unsigned int* sizeBytes);
-    HRESULT WriteCubeFile ([in] BSTR fileName);
+    HRESULT WriteCubeFile ([in] BSTR filePath);
+    HRESULT WriteCubeToFile ([in] IBlackmagicRawFile* cubeFile);
 };
 
 /* Interface IBlackmagicRawProcessedImage - Processed image ready to display */
@@ -560,6 +575,7 @@ interface IBlackmagicRawClipResolutions;
 ] interface IBlackmagicRawCallback : IUnknown
 {
     void ReadComplete ([in] IBlackmagicRawJob* job, [in] HRESULT result, [in] IBlackmagicRawFrame* frame);
+    void ReadAudioComplete ([in] IBlackmagicRawJob* job, [in] HRESULT result, [in] IBlackmagicRawAudioBuffer* audioBuffer);
     void DecodeComplete ([in] IBlackmagicRawJob* job, [in] HRESULT result);
     void ProcessComplete ([in] IBlackmagicRawJob* job, [in] HRESULT result, [in] IBlackmagicRawProcessedImage* processedImage);
     void TrimProgress ([in] IBlackmagicRawJob* job, [in] float progress);
@@ -583,6 +599,37 @@ interface IBlackmagicRawClipResolutions;
     HRESULT GetAudioSampleRate ([out] unsigned int* sampleRate);
     HRESULT GetAudioSampleCount ([out] unsigned long long* sampleCount);
     HRESULT GetAudioSamples ([in] long long sampleFrameIndex, [in] void* buffer, [in] unsigned int bufferSizeBytes, [in] unsigned int maxSampleCount, [out] unsigned int* samplesRead /* optional */, [out] unsigned int* bytesRead /* optional */);
+};
+
+/* Interface IBlackmagicRawFilesystem - Provides filesystem operations */
+
+[
+    object,
+    uuid(48640A3F-DC26-4CF9-B540-1CD8087986DD),
+    helpstring("Provides filesystem operations")
+] interface IBlackmagicRawFilesystem : IUnknown
+{
+    HRESULT OpenCompanionFile ([in] IBlackmagicRawFile* parentFile, [in] BSTR fileName, [out] IBlackmagicRawFile** fileOut);
+    HRESULT CreateCompanionFile ([in] IBlackmagicRawFile* parentFile, [in] BSTR fileName, [in] BOOL replaceExisting, [out] IBlackmagicRawFile** fileOut);
+};
+
+/* Interface IBlackmagicRawFile - Provides access to a file */
+
+[
+    object,
+    uuid(9D0B46AB-C9DC-4BFB-8DDF-5E5A8F19BEFC),
+    helpstring("Provides access to a file")
+] interface IBlackmagicRawFile : IUnknown
+{
+    HRESULT GetFilesystem ([out] IBlackmagicRawFilesystem** filesystemOut);
+    HRESULT GetFileName ([out] BSTR* fileName);
+    HRESULT SetFileLength ([in] unsigned long long fileLength);
+    HRESULT GetFileLength ([out] unsigned long long* fileLength);
+    HRESULT ReadV ([in] BmdIoVec* buffers, [in] unsigned int bufferCount, [in] unsigned long long fileOffset, [out] unsigned long long* bytesRead);
+    HRESULT WriteV ([in] BmdIoVec* buffers, [in] unsigned int bufferCount, [in] unsigned long long fileOffset, [out] unsigned long long* bytesWritten);
+    HRESULT GetPreferredIoAlignment ([out] unsigned int* alignment);
+    HRESULT FlushWrites (void);
+    HRESULT CommitFile (void);
 };
 
 /* Interface IBlackmagicRawClipAccelerometerMotion - Accelerometer motion for an opened movie clip */
@@ -627,6 +674,22 @@ interface IBlackmagicRawClipResolutions;
     HRESULT GetSampleSize ([out] unsigned int* sampleSizeOut);
     HRESULT GetSampleCount ([out] unsigned int* sampleCountOut);
     HRESULT GetSampleImages ([in] unsigned long long sampleIndex, [out] unsigned char* leftSampleImageDataOut, [out] unsigned char* rightSampleImageDataOut, [in] unsigned int sampleImageDataSize);
+};
+
+/* Interface IBlackmagicRawAudioBuffer - Audio buffer */
+
+[
+    object,
+    uuid(6FCA661F-35AA-469A-AFCE-3012B40760CC),
+    helpstring("Audio buffer")
+] interface IBlackmagicRawAudioBuffer : IUnknown
+{
+    HRESULT GetAudioFormat ([out] BlackmagicRawAudioFormat* format);
+    HRESULT GetAudioBitDepth ([out] unsigned int* bitDepth);
+    HRESULT GetAudioChannelCount ([out] unsigned int* channelCount);
+    HRESULT GetAudioSampleRate ([out] unsigned int* sampleRate);
+    HRESULT GetAudioSampleCount ([out] unsigned long long* sampleCount);
+    HRESULT GetAudioSamples ([in] void** buffer, [in] unsigned int* bufferSizeBytes);
 };
 
 /* Interface IBlackmagicRawFrame - Frame of a clip */
@@ -733,7 +796,9 @@ interface IBlackmagicRawClipResolutions;
     HRESULT SaveSidecarFile (void);	// Save metadata to sidecar file
     HRESULT ReloadSidecarFile (void);	// Reload metadata from sidecar file
     HRESULT CreateJobReadFrame ([in] unsigned long long frameIndex, [out] IBlackmagicRawJob** job);	// Create a job to read a frame
-    HRESULT CreateJobTrim ([in] BSTR fileName, [in] unsigned long long frameIndex, [in] unsigned long long frameCount, [in] IBlackmagicRawClipProcessingAttributes* clipProcessingAttributes /* optional */, [in] IBlackmagicRawFrameProcessingAttributes* frameProcessingAttributes /* optional */, [out] IBlackmagicRawJob** job);
+    HRESULT CreateJobReadAudio ([in] unsigned long long sampleIndex, [in] unsigned long long maxSampleCount, [out] IBlackmagicRawJob** job);	// Create a job to read audio samples
+    HRESULT CreateJobTrim ([in] BSTR filePath, [in] unsigned long long frameIndex, [in] unsigned long long frameCount, [in] IBlackmagicRawClipProcessingAttributes* clipProcessingAttributes /* optional */, [in] IBlackmagicRawFrameProcessingAttributes* frameProcessingAttributes /* optional */, [out] IBlackmagicRawJob** job);
+    HRESULT CreateJobTrimToFile ([in] IBlackmagicRawFile* destinationFile, [in] unsigned long long frameIndex, [in] unsigned long long frameCount, [in] IBlackmagicRawClipProcessingAttributes* clipProcessingAttributes /* optional */, [in] IBlackmagicRawFrameProcessingAttributes* frameProcessingAttributes /* optional */, [out] IBlackmagicRawJob** job);
     HRESULT CloneWithGeometry ([in] IBlackmagicRawClipGeometry* geometry, [out] IBlackmagicRawClip** clip);
 };
 
@@ -741,21 +806,25 @@ interface IBlackmagicRawClipResolutions;
 
 [
     object,
-    uuid(D260C7D0-93BD-4D68-B600-93B4CAB7F870),
+    uuid(7DB60B13-6BB2-49DE-9A24-AA14A9F3CA6B),
     helpstring("Extended use of IBlackmagicRawClip, to pass custom bitstream")
 ] interface IBlackmagicRawClipEx : IUnknown
 {
     HRESULT GetMaxBitStreamSizeBytes ([out] unsigned int* maxBitStreamSizeBytes);
     HRESULT GetBitStreamSizeBytes ([in] unsigned long long frameIndex, [out] unsigned int* bitStreamSizeBytes);
     HRESULT CreateJobReadFrame ([in] unsigned long long frameIndex, [out] void* bitStream /* optional */, [in] unsigned int bitStreamSizeBytes /* optional */, [out] IBlackmagicRawJob** job);
+    HRESULT CreateJobTrim ([in] BSTR filePath, [in] unsigned long long frameIndex, [in] unsigned long long frameCount, [in] unsigned int frameStep, [in] float frameRate /* optional */, [in] IBlackmagicRawClipProcessingAttributes* clipProcessingAttributes /* optional */, [in] IBlackmagicRawFrameProcessingAttributes* frameProcessingAttributes /* optional */, [out] IBlackmagicRawJob** job);
+    HRESULT CreateJobTrimToFile ([in] IBlackmagicRawFile* destinationFile, [in] unsigned long long frameIndex, [in] unsigned long long frameCount, [in] unsigned int frameStep, [in] float frameRate /* optional */, [in] IBlackmagicRawClipProcessingAttributes* clipProcessingAttributes /* optional */, [in] IBlackmagicRawFrameProcessingAttributes* frameProcessingAttributes /* optional */, [out] IBlackmagicRawJob** job);
     HRESULT QueryTimecodeInfo ([out] unsigned int* baseFrameIndex, [out] BOOL* isDropFrameTimecode);
+    HRESULT GetFrameImageOffsetAndSize ([in] unsigned long long frameIndex, [out] unsigned int* imageSizeBytes, [out] unsigned long long* imageOffsetBytes, [out] unsigned int* fileIndex);
+    HRESULT GetAudioChunkInfo ([in] unsigned long long sampleIndex, [out] unsigned int* audioChunkSizeBytesOut, [out] unsigned long long* audioChunkOffsetBytesOut, [out] unsigned long long* audioChunkSampleCountOut, [out] unsigned long long* audioChunkStartSampleIndexOut);
 };
 
 /* Interface IBlackmagicRawClipMultiVideo - Extended use of IBlackmagicRawClip, to support multi video track video clips */
 
 [
     object,
-    uuid(C699E3E2-3268-4E08-8037-D5C4A2C5CE52),
+    uuid(B868316D-18E6-4792-ACF4-D7F25CB5CBB6),
     helpstring("Extended use of IBlackmagicRawClip, to support multi video track video clips")
 ] interface IBlackmagicRawClipMultiVideo : IUnknown
 {
@@ -765,6 +834,7 @@ interface IBlackmagicRawClipResolutions;
     HRESULT CreateJobReadFrame ([in] unsigned int videoTrackIndex, [in] unsigned long long frameIndex, [out] IBlackmagicRawJob** job);	// Create a job o read a frame
     HRESULT GetBitStreamSizeBytes ([in] unsigned int videoTrackIndex, [in] unsigned long long frameIndex, [out] unsigned int* bitStreamSizeBytes);
     HRESULT CreateJobReadFrameEx ([in] unsigned int videoTrackIndex, [in] unsigned long long frameIndex, [out] void* bitStream /* optional */, [in] unsigned int bitStreamSizeBytes /* optional */, [out] IBlackmagicRawJob** job);
+    HRESULT GetFrameImageOffsetAndSize ([in] unsigned int videoTrackIndex, [in] unsigned long long frameIndex, [out] unsigned int* imageSizeBytes, [out] unsigned long long* imageOffsetBytes, [out] unsigned int* fileIndex);
 };
 
 /* Interface IBlackmagicRawClipImmersiveVideo - Extended use of IBlackmagicRawClip, to support immersive video clips */
