@@ -102,6 +102,30 @@ def test_portrait_ntsc_and_random_access():
     check(tc0 != tc1, "timecode advances")
 
 
+def test_lens_correction_props():
+    """The older SDK sample has all lens corrections disabled.
+
+    Check both default attributes and the attributes cloned for overrides,
+    independent of allmetaprops. An enabled-correction fixture is still needed.
+    """
+    names = (
+        "BRAWLensShadingEnabled",
+        "BRAWLensDistortionCorrectionEnabled",
+        "BRAWLensChromaticAberrationCorrectionEnabled",
+    )
+    raw_name = "BRAW_lens_shading_distances_in_millimetres"
+    for all_meta in (False, True):
+        for overrides in ({}, {"gamma": "Rec.709"}):
+            frame = open_clip(SDK_SAMPLE, scale=8, allmetaprops=all_meta,
+                              **overrides).get_frame(0)
+            for name in names:
+                value = frame.props.get(name)
+                check(type(value) is int and value == 0,
+                      f"{name}={value!r}, allmetaprops={all_meta}, {overrides}")
+            check((raw_name in frame.props) == all_meta,
+                  f"raw lens data is opt-in: allmetaprops={all_meta}")
+
+
 def test_formats():
     # bitdepth selects the output depth (each variant must also decode)
     clip8 = open_clip(SDK_SAMPLE, bitdepth=8)
@@ -348,7 +372,8 @@ def main():
     tests = []
     if SDK_SAMPLE.exists() and LIBPATH.exists():
         tests += [test_sdk_sample, test_formats, test_scale, test_errors,
-                  test_processing_overrides, test_plugin_dir_deps_discovery]
+                  test_processing_overrides, test_lens_correction_props,
+                  test_plugin_dir_deps_discovery]
         if (REPO / "test/oracle/bin/dump_frame").exists():
             tests += [test_oracle_byte_exact, test_audio]
         else:

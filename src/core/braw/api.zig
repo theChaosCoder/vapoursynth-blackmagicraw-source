@@ -203,6 +203,9 @@ pub const ClipProcessingAttribute = enum(u32) {
     sidecar_3dlut_size = 0x73636C73,
     sidecar_3dlut_data = 0x73636C64,
     gamut_compression_enable = 0x67616365, // 'gace' u16
+    lens_shading_enable = 0x73686465, // 'shde' u16
+    lens_distortion_correction_enable = 0x64696365, // 'dice' u16
+    lens_chromatic_aberration_correction_enable = 0x63616365, // 'cace' u16
     _,
 };
 

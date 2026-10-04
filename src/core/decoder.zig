@@ -950,6 +950,39 @@ pub const Decoder = struct {
         }
     }
 
+    /// These SDK 6 flags are processing attributes, not metadata iterator
+    /// entries. Read the effective overrides, or clone the as-shot/sidecar
+    /// defaults used by decode when no override attributes are supplied.
+    fn collectLensCorrectionProps(self: *Decoder) std.mem.Allocator.Error!void {
+        var ca_opt = self.clip_attrs;
+        const owns_attrs = ca_opt == null;
+        if (owns_attrs and self.clip.v.cloneClipProcessingAttributes(self.clip, &ca_opt) != api.S_OK) return;
+        const ca = ca_opt orelse return;
+        defer if (owns_attrs) api.release(ca);
+
+        const attrs = [_]struct { attr: api.ClipProcessingAttribute, prop: []const u8 }{
+            .{ .attr = .lens_shading_enable, .prop = "BRAWLensShadingEnabled" },
+            .{ .attr = .lens_distortion_correction_enable, .prop = "BRAWLensDistortionCorrectionEnabled" },
+            .{ .attr = .lens_chromatic_aberration_correction_enable, .prop = "BRAWLensChromaticAberrationCorrectionEnabled" },
+        };
+        for (attrs) |entry| {
+            var v: api.Variant = .empty;
+            variant.variantInit(self.lib, &v);
+            defer variant.variantClear(self.lib, &v);
+            // Missing/unsupported attributes must not look like a known 0.
+            if (ca.v.getClipAttribute(ca, entry.attr, &v) != api.S_OK) continue;
+            var mv = variant.toMeta(self.gpa, self.lib, &v) catch |e| {
+                if (e == error.OutOfMemory) return error.OutOfMemory;
+                continue;
+            };
+            defer mv.deinit(self.gpa);
+            switch (mv) {
+                .int => |enabled| try self.clip_props.append(self.gpa, entry.prop, .{ .int = @intFromBool(enabled != 0) }),
+                else => {},
+            }
+        }
+    }
+
     fn collectClipInfo(self: *Decoder, opts: OpenOptions) OpenError!void {
         const gpa = self.gpa;
         const clip = self.clip;
@@ -993,6 +1026,8 @@ pub const Decoder = struct {
         const gamma_len = clip_ctx.gamma_len;
         const gamut_buf = clip_ctx.gamut_buf;
         const gamut_len = clip_ctx.gamut_len;
+
+        try self.collectLensCorrectionProps();
 
         // metadata-probe frame 0 for the sensor_rate rational
         var probe_meta: FrameMeta = .{};

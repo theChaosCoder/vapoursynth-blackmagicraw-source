@@ -78,6 +78,26 @@ camera/clip info as `BRAW*`. Inspect everything with
 `braw-probe --frame 0 --list-attrs --all-meta clip.braw` (built by
 `zig build` into `zig-out/bin/`; not part of the release packages).
 
+The SDK 6 lens-correction status is exposed by default in both frameworks:
+
+| Frame prop | Meaning (`0` = disabled, `1` = enabled) |
+|---|---|
+| `BRAWLensShadingEnabled` | Lens shading / vignetting correction |
+| `BRAWLensDistortionCorrectionEnabled` | Lens distortion correction |
+| `BRAWLensChromaticAberrationCorrectionEnabled` | Chromatic aberration correction |
+
+These values describe the effective clip processing settings, including
+sidecar settings and plugin overrides. They are read once at open and copied
+to every video frame. A prop is omitted if the SDK cannot return a valid
+value; `0` alone does not indicate whether the camera/lens supports the
+correction. No additional image buffers are allocated.
+
+With `allmetaprops=True`, SDK 6 also exposes
+`BRAW_lens_shading_distances_in_millimetres` when available. This is an opaque
+byte array exported as an integer array, not a documented list of distances.
+Its presence alone does not identify a Gen 6 recording. Color science is
+reported by the existing `BRAWColorScienceGen` prop.
+
 ## Building
 
 Zig 0.17.0; BRAW SDK headers and the AviSynth binding are vendored. The
