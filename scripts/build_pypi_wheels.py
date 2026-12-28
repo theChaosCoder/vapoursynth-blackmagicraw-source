@@ -76,11 +76,8 @@ Blackmagic RAW SDK Developer License, clause 1.1(d)
 # Platform tags follow PEP 425. Zig cross-compiles the Linux build
 # against glibc 2.17, hence manylinux2014/manylinux_2_17 for the plugin
 # itself; the bundled BRAW runtime additionally needs system libGL and
-# libuuid at dlopen time (see README). BRAW 6.0 and the plugin require
-# macOS 13.4. pip's macOS 11+ tags ignore minor versions, so macosx_13_4
-# would not match any supported host; macosx_13_0 would incorrectly admit
-# macOS 13.0-13.3. Use the next major version for wheels, and offer the
-# release zips to macOS 13.4+ users.
+# libuuid at dlopen time (see README). BRAW 6.1 and the plugin require
+# macOS 14.0 (os_version_min in build.zig).
 PLATFORMS = [
     ("vapoursynth-linux-x86_64", "libbrawsource.so",
      "linux-x86_64", "manylinux2014_x86_64.manylinux_2_17_x86_64"),

@@ -22,21 +22,22 @@ const SourceData = struct {
 // helpers for runtime-keyed frame properties
 // ---------------------------------------------------------------------------
 
-fn propSetMeta(zapi: *const ZAPI, map: ?*vs.Map, name: [:0]const u8, value: *const core_mod.MetaValue) void {
-    const api = zapi.vsapi;
+const PropMap = ZAPI.ZMap(?*vs.Map);
+
+fn propSetMeta(props: *const PropMap, name: [:0]const u8, value: *const core_mod.MetaValue) void {
     switch (value.*) {
         .empty => {},
-        .int => |i| _ = api.mapSetInt.?(map, name.ptr, i, .Replace),
-        .float => |f| _ = api.mapSetFloat.?(map, name.ptr, f, .Replace),
-        .string => |s| _ = api.mapSetData.?(map, name.ptr, s.ptr, @intCast(s.len), .Utf8, .Replace),
-        .int_array => |a| _ = api.mapSetIntArray.?(map, name.ptr, a.ptr, @intCast(a.len)),
-        .float_array => |a| _ = api.mapSetFloatArray.?(map, name.ptr, a.ptr, @intCast(a.len)),
+        .int => |i| props.setInt(name, i, .Replace),
+        .float => |f| props.setFloat(name, f, .Replace),
+        .string => |s| props.setData(name, s, .Utf8, .Replace),
+        .int_array => |a| props.setIntArray(name, a),
+        .float_array => |a| props.setFloatArray(name, a),
     }
 }
 
-fn propSetList(zapi: *const ZAPI, map: ?*vs.Map, list: *const core_mod.meta.PropList) void {
+fn propSetList(props: *const PropMap, list: *const core_mod.meta.PropList) void {
     for (list.items.items) |*p| {
-        propSetMeta(zapi, map, p.name, &p.value);
+        propSetMeta(props, p.name, &p.value);
     }
 }
 
@@ -98,17 +99,16 @@ fn sourceGetFrame(
         return null;
     };
 
-    const props_map = zapi.getFramePropertiesRW(dst);
-    const props = zapi.initZMap(props_map);
+    const props = zapi.initZMap(zapi.getFramePropertiesRW(dst));
 
-    props.setDurationNum(d.fps.den);
-    props.setDurationDen(d.fps.num);
-    props.setMatrix(.RGB);
+    props.setReservedProp(.DurationNum, d.fps.den);
+    props.setReservedProp(.DurationDen, d.fps.num);
+    props.setReservedProp(.Matrix, .RGB);
     // modern VS range prop: _Range, 1 = full range (the core derives the
     // deprecated _ColorRange alias). The AviSynth adapter sets that host's
     // own convention, _ColorRange = 0 (full), instead.
-    props.setInt("_Range", 1, .Replace);
-    props.setFieldBased(.PROGRESSIVE);
+    props.setReservedProp(.Range, .FULL);
+    props.setReservedProp(.FieldBased, .PROGRESSIVE);
     // tag transfer/primaries when the effective gamma/gamut has a CICP code
     // (e.g. gamut="Rec.709"); Blackmagic-native spaces stay untagged
     if (d.dec.info.cicp_transfer) |t| props.setInt("_Transfer", t, .Replace);
@@ -118,15 +118,15 @@ fn sourceGetFrame(
     props.setFloat("_AbsoluteTime", abs_time, .Replace);
 
     if (fm.timecode) |tc| {
-        _ = zapi.vsapi.mapSetData.?(props_map, "BRAWTimecode", tc.ptr, @intCast(tc.len), .Utf8, .Replace);
+        props.setData("BRAWTimecode", tc, .Utf8, .Replace);
     }
     if (fm.sensor_rate) |sr| {
         props.setFloat("BRAWSensorRate", if (sr[1] != 0) sr[0] / sr[1] else sr[0], .Replace);
     }
-    propSetList(&zapi, props_map, &d.dec.clip_props);
-    propSetList(&zapi, props_map, &d.dec.clip_props_all);
-    propSetList(&zapi, props_map, &fm.props);
-    propSetList(&zapi, props_map, &fm.props_all);
+    propSetList(&props, &d.dec.clip_props);
+    propSetList(&props, &d.dec.clip_props_all);
+    propSetList(&props, &fm.props);
+    propSetList(&props, &fm.props_all);
 
     return dst;
 }
@@ -230,14 +230,14 @@ fn audioCreate(in_map: ?*const vs.Map, out_map: ?*vs.Map, user_data: ?*anyopaque
     _ = user_data;
     const zapi = ZAPI.init(vsapi, core, null);
     const map_in = zapi.initZMap(in_map);
-    var err_buf: [2048]u8 = undefined;
-    const map_out = zapi.initZMap2(out_map, &err_buf);
+    var err_buf: [128]u8 = undefined;
+    const map_out = zapi.initZMapWithBuf(out_map, &err_buf);
 
-    const source = map_in.getData("source", 0) orelse {
+    const source = getString(map_in, "source") orelse {
         map_out.setError("braw.AudioSource: 'source' is required");
         return;
     };
-    const libpath = map_in.getData("libpath", 0);
+    const libpath = getString(map_in, "libpath");
 
     const dec = openFromMap(vsapi, core, map_out, "braw.AudioSource", source, .{
         .libpath = libpath,
@@ -250,7 +250,7 @@ fn audioCreate(in_map: ?*const vs.Map, out_map: ?*vs.Map, user_data: ?*anyopaque
     };
     if (au.bit_depth != 16 and au.bit_depth != 24 and au.bit_depth != 32) {
         dec.close();
-        map_out.setError2("braw.AudioSource: unsupported audio bit depth {d}", .{au.bit_depth});
+        map_out.setErrorFmt("braw.AudioSource: unsupported audio bit depth {d}", .{au.bit_depth});
         return;
     }
     if (au.sample_count > std.math.maxInt(i64)) {
@@ -298,6 +298,12 @@ fn audioCreate(in_map: ?*const vs.Map, out_map: ?*vs.Map, user_data: ?*anyopaque
     zapi.createAudioFilter(out_map, "AudioSource", &d.ai, audioGetFrame, audioFree, .Unordered, null, d);
 }
 
+/// String argument; an empty string counts as not given.
+fn getString(map: ZAPI.ZMap(?*const vs.Map), key: [:0]const u8) ?[]const u8 {
+    const s = map.get([]const u8, key) orelse return null;
+    return if (s.len == 0) null else s;
+}
+
 fn pluginDir(vsapi: ?*const vs.API, core: ?*vs.Core, buf: []u8) ?[]const u8 {
     const plugin = vsapi.?.getPluginByID.?(plugin_id, core) orelse return null;
     const path_raw = vsapi.?.getPluginPath.?(plugin) orelse return null;
@@ -325,12 +331,19 @@ fn openFromMap(
     var err_detail: ?[]u8 = null;
     return core_mod.Decoder.open(allocator, source, opts, &err_detail) catch |e| {
         defer if (err_detail) |ed| allocator.free(ed);
-        map_out.setError2(fname ++ ": failed to open '{s}': {s}{s}{s}", .{
+        // Allocated, not a fixed buffer: the path can appear twice and the
+        // reason comes last, so truncation would drop the useful part.
+        const msg = std.fmt.allocPrintSentinel(allocator, fname ++ ": failed to open '{s}': {s}{s}{s}", .{
             source,
             @errorName(e),
             if (err_detail != null) "\n" else "",
             if (err_detail) |ed| ed else "",
-        });
+        }, 0) catch {
+            map_out.setError(fname ++ ": out of memory");
+            return null;
+        };
+        defer allocator.free(msg);
+        map_out.setError(msg);
         return null;
     };
 }
@@ -357,23 +370,22 @@ fn sourceCreate(in_map: ?*const vs.Map, out_map: ?*vs.Map, user_data: ?*anyopaqu
     _ = user_data;
     const zapi = ZAPI.init(vsapi, core, null);
     const map_in = zapi.initZMap(in_map);
-    var err_buf: [2048]u8 = undefined;
-    const map_out = zapi.initZMap2(out_map, &err_buf);
+    const map_out = zapi.initZMap(out_map);
 
-    const source = map_in.getData("source", 0) orelse {
+    const source = getString(map_in, "source") orelse {
         map_out.setError("braw.Source: 'source' is required");
         return;
     };
 
     const depth = core_mod.formats.resolveDepth(
-        map_in.getInt(i64, "bitdepth"),
-        map_in.getBool("fp"),
+        map_in.get(i64, "bitdepth"),
+        map_in.get(bool, "fp"),
     ) catch |e| {
         map_out.setError(depthErrorMsg("braw.Source", e));
         return;
     };
     var scale: core_mod.decoder.Scale = .full;
-    if (map_in.getInt(i64, "scale")) |s| {
+    if (map_in.get(i64, "scale")) |s| {
         scale = core_mod.decoder.Scale.fromInt(s) orelse {
             map_out.setError("braw.Source: 'scale' must be 1, 2, 4 or 8");
             return;
@@ -381,34 +393,34 @@ fn sourceCreate(in_map: ?*const vs.Map, out_map: ?*vs.Map, user_data: ?*anyopaqu
     }
 
     const frame_overrides = core_mod.decoder.frameOverridesFromParams(
-        map_in.getInt(i64, "kelvin"),
-        map_in.getInt(i64, "tint"),
-        map_in.getFloat(f64, "exposure"),
-        map_in.getInt(i64, "iso"),
+        map_in.get(i64, "kelvin"),
+        map_in.get(i64, "tint"),
+        map_in.get(f64, "exposure"),
+        map_in.get(i64, "iso"),
     ) catch |e| {
         map_out.setError(overrideErrorMsg("braw.Source", e));
         return;
     };
     const clip_overrides = core_mod.decoder.clipOverridesFromParams(
-        map_in.getData("gamma", 0),
-        map_in.getData("gamut", 0),
-        map_in.getInt(i64, "colorscience"),
-        map_in.getBool("highlightrecovery"),
-        map_in.getBool("gamutcompression"),
+        getString(map_in, "gamma"),
+        getString(map_in, "gamut"),
+        map_in.get(i64, "colorscience"),
+        map_in.get(bool, "highlightrecovery"),
+        map_in.get(bool, "gamutcompression"),
     ) catch |e| {
         map_out.setError(overrideErrorMsg("braw.Source", e));
         return;
     };
 
-    const threads: u32 = if (map_in.getInt(i64, "threads")) |t| std.math.cast(u32, t) orelse {
+    const threads: u32 = if (map_in.get(i64, "threads")) |t| std.math.cast(u32, t) orelse {
         map_out.setError("braw.Source: 'threads' must be >= 0");
         return;
     } else 0;
-    const collect_all = map_in.getBool("allmetaprops") orelse false;
-    const libpath = map_in.getData("libpath", 0);
+    const collect_all = map_in.get(bool, "allmetaprops") orelse false;
+    const libpath = getString(map_in, "libpath");
 
     var pipeline: core_mod.decoder.Pipeline = .cpu;
-    if (map_in.getData("pipeline", 0)) |p| {
+    if (getString(map_in, "pipeline")) |p| {
         pipeline = core_mod.decoder.Pipeline.parse(p) orelse {
             map_out.setError("braw.Source: 'pipeline' must be 'cpu', 'cuda', 'metal' or 'opencl'");
             return;
@@ -479,15 +491,15 @@ fn sourceCreate(in_map: ?*const vs.Map, out_map: ?*vs.Map, user_data: ?*anyopaqu
 }
 
 export fn VapourSynthPluginInit2(plugin: *vs.Plugin, vspapi: *const vs.PLUGINAPI) void {
-    ZAPI.Plugin.config(
+    // API 4.1 = VapourSynth R66, the declared minimum (pyproject.toml).
+    const p: ZAPI.Plugin(.v4_1) = .init(plugin, vspapi);
+    p.config(
         plugin_id,
         "braw",
         "Blackmagic RAW source",
         .{ .major = 0, .minor = 5, .patch = 0 },
-        plugin,
-        vspapi,
     );
-    ZAPI.Plugin.function(
+    p.function(
         "Source",
         "source:data;bitdepth:int:opt;fp:int:opt;pipeline:data:opt;scale:int:opt;" ++
             "kelvin:int:opt;tint:int:opt;exposure:float:opt;iso:int:opt;" ++
@@ -496,15 +508,11 @@ export fn VapourSynthPluginInit2(plugin: *vs.Plugin, vspapi: *const vs.PLUGINAPI
             "allmetaprops:int:opt;threads:int:opt;libpath:data:opt;",
         "clip:vnode;",
         sourceCreate,
-        plugin,
-        vspapi,
     );
-    ZAPI.Plugin.function(
+    p.function(
         "AudioSource",
         "source:data;libpath:data:opt;",
         "clip:anode;",
         audioCreate,
-        plugin,
-        vspapi,
     );
 }

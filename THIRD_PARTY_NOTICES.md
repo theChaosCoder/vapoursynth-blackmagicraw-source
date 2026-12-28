@@ -7,7 +7,7 @@ built from, the following third-party components.
 
 The release packages and wheels bundle the Blackmagic RAW API libraries
 (`libBlackmagicRawAPI`, the `libDecoder*` GPU decoders and the
-`libInstructionSetServices*` CPU kernels), version 6.0,
+`libInstructionSetServices*` CPU kernels), version 6.1,
 Copyright Blackmagic Design Pty. Ltd.
 They are redistributed under the Blackmagic RAW SDK Developer License,
 clause 1.1(d) (<https://www.blackmagicdesign.com/developer>). The SDK's own
@@ -20,8 +20,8 @@ The AviSynth plugin DLL statically links Zig's bundled LLVM libc++ for
 the C++ API loader below, licensed under the Apache License v2.0 with
 LLVM Exceptions. Full text:
 `THIRD_PARTY_LICENSES/libcxx.LICENSE`. Source:
-<https://github.com/llvm/llvm-project>. The BRAW 6.0 Linux API libraries
-no longer require separate bundled libc++/libc++abi shared libraries.
+<https://github.com/llvm/llvm-project>. The BRAW 6.1 Linux API libraries
+do not require separate bundled libc++/libc++abi shared libraries.
 
 ## vapoursynth-zig (compiled into the VapourSynth plugin)
 
@@ -31,7 +31,7 @@ text: `THIRD_PARTY_LICENSES/vapoursynth-zig.LICENSE`.
 
 - Source: <https://github.com/dnjulek/vapoursynth-zig>
 - Exact revision: pinned in `build.zig.zon`
-  (commit `b87ff61ce680fa5a4cf7d44a9cb4b605c5037432`)
+  (commit `2320cc01b6e20df4cc060ec136ee2d357e2be414`)
 
 The complete source of this plugin (including the build system needed to
 relink it against a modified version of the library, per LGPL-2.1 §6) is
@@ -44,9 +44,8 @@ dnjulek, licensed under the MIT License. Full text:
 `THIRD_PARTY_LICENSES/avisynth-zig.LICENSE`.
 
 - Source: <https://github.com/dnjulek/avisynth-zig>
-- Upstream revision: `ec20bfa018468db46ec8acf9aef2947a1fa91bc2`.
-  Vendored in `vendor/avisynth-zig/` with a Zig 0.17 C-translation patch
-  and updated AviSynth+ headers; see its `README.md` for the local changes.
+- Exact revision: pinned in `build.zig.zon`
+  (commit `bd441827460e5589fe05540320ef3b022186ee4b`)
 
 ## avisynthplus-c-api-dynamic-loader (compiled into the AviSynth plugin)
 
@@ -64,7 +63,7 @@ repository below (satisfying MPL-2.0 §3.2).
 
 The AviSynth plugin is compiled against the AviSynth+ `avisynth_c.h`
 headers (fetched as a pinned dependency of avisynth-zig, AviSynthPlus
-commit `3866da1223f03922ef4a2f560462e41354829ba6`), GPL-2.0 with the
+commit `cfdaf8eb8a0a05b14edf7e73736df382bb876592`), GPL-2.0 with the
 AviSynth linking exception: distributing plugins that merely link against
 AviSynth through these headers is permitted without placing the plugin
 under the GPL, see the header preamble and

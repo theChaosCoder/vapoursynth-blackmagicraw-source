@@ -120,11 +120,10 @@ pub fn build(b: *std.Build) void {
         .{ .q = .{ .cpu_arch = .x86_64, .cpu_model = v3_model, .os_tag = .linux, .abi = .gnu, .glibc_version = .{ .major = 2, .minor = 17, .patch = 0 } }, .label = "release/vapoursynth-linux-x86_64-v3" },
         .{ .q = .{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu }, .label = "release/vapoursynth-windows-x86_64" },
         .{ .q = .{ .cpu_arch = .x86_64, .cpu_model = v3_model, .os_tag = .windows, .abi = .gnu }, .label = "release/vapoursynth-windows-x86_64-v3" },
-        // BRAW 6.0 requires macOS 13.4. Wheels use macosx_14_0 because
-        // pip only expresses major-version floors on macOS 11 and newer;
-        // the release zips also support 13.4/13.5/13.6.
-        .{ .q = .{ .cpu_arch = .x86_64, .cpu_model = .{ .explicit = &std.Target.x86.cpu.ivybridge }, .os_tag = .macos, .os_version_min = .{ .semver = .{ .major = 13, .minor = 4, .patch = 0 } } }, .label = "release/vapoursynth-macos-x86_64" },
-        .{ .q = .{ .cpu_arch = .aarch64, .os_tag = .macos, .os_version_min = .{ .semver = .{ .major = 13, .minor = 4, .patch = 0 } } }, .label = "release/vapoursynth-macos-arm64" },
+        // The bundled BRAW 6.1 runtime requires macOS 14.0; the wheel tags in
+        // scripts/build_pypi_wheels.py must match.
+        .{ .q = .{ .cpu_arch = .x86_64, .cpu_model = .{ .explicit = &std.Target.x86.cpu.ivybridge }, .os_tag = .macos, .os_version_min = .{ .semver = .{ .major = 14, .minor = 0, .patch = 0 } } }, .label = "release/vapoursynth-macos-x86_64" },
+        .{ .q = .{ .cpu_arch = .aarch64, .os_tag = .macos, .os_version_min = .{ .semver = .{ .major = 14, .minor = 0, .patch = 0 } } }, .label = "release/vapoursynth-macos-arm64" },
     };
     const release = b.step("release", "Build all release artifacts (ReleaseFast)");
     // releases must never ship with failing unit tests

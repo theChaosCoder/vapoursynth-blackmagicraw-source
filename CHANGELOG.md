@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- Update Blackmagic RAW SDK headers and bundled runtimes from 6.0 to 6.1,
+  which adds support for clips from the Sony FX6 and Panasonic SHX1. An
+  installed 6.0 runtime still works.
+- macOS release zips now require 14.0, the minimum of the 6.1 runtime. The
+  wheels already did.
+- Update `vapoursynth-zig` to 5.0.0 (`2320cc0`). The plugin still requests
+  API 4.1, so VapourSynth R66 remains the minimum.
+- Use upstream `avisynth-zig` 0.2.0 (`bd44182`) instead of the vendored,
+  patched copy. AviSynth+ headers follow its pin (`cfdaf8e`).
+
+### Fixed
+- "failed to open" errors of the VapourSynth plugin are no longer replaced
+  by the unformatted message template when paths are very long.
+
 ## 0.5.0 — 2026-10-04
 
 ### Changed

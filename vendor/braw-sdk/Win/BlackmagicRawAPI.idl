@@ -664,7 +664,7 @@ interface IBlackmagicRawClipResolutions;
 
 [
     object,
-    uuid(AAE71534-F951-4062-B6A9-69B8808CD267),
+    uuid(0AFE3839-B3AC-42D0-A111-E3D7F45D6390),
     helpstring("Phase detection autofocus data for an opened movie clip")
 ] interface IBlackmagicRawClipPDAFData : IUnknown
 {
@@ -672,8 +672,7 @@ interface IBlackmagicRawClipResolutions;
     HRESULT GetSampleImageHeightInPixels ([out] unsigned int* sampleImageHeightInPixelsOut);
     HRESULT GetSampleImageBytesPerPixel ([out] unsigned int* sampleImageBytesPerPixelOut);
     HRESULT GetSampleSize ([out] unsigned int* sampleSizeOut);
-    HRESULT GetSampleCount ([out] unsigned int* sampleCountOut);
-    HRESULT GetSampleImages ([in] unsigned long long sampleIndex, [out] unsigned char* leftSampleImageDataOut, [out] unsigned char* rightSampleImageDataOut, [in] unsigned int sampleImageDataSize);
+    HRESULT GetSampleImagesForFrame ([in] unsigned long long frameIndex, [out] unsigned char* leftSampleImageDataOut, [out] unsigned char* rightSampleImageDataOut, [in] unsigned int sampleImageDataSize);
 };
 
 /* Interface IBlackmagicRawAudioBuffer - Audio buffer */

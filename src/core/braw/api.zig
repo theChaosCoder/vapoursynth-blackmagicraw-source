@@ -1,4 +1,4 @@
-//! Hand-written binding to the Blackmagic RAW SDK 6.0 C++ COM-style API.
+//! Hand-written binding to the Blackmagic RAW SDK 6.1 C++ COM-style API.
 //!
 //! Ground truth: vendor/braw-sdk/Linux/BlackmagicRawAPI.h (Linux/macOS) and
 //! vendor/braw-sdk/Win/BlackmagicRawAPI.idl (Windows). Interfaces are

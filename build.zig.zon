@@ -5,12 +5,12 @@
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
         .vapoursynth = .{
-            .url = "git+https://github.com/dnjulek/vapoursynth-zig.git#b87ff61ce680fa5a4cf7d44a9cb4b605c5037432",
-            .hash = "vapoursynth-4.0.0-jLYMQ6DjAgDFOODh8tdhWCw0iGHMPKiR4znTJwSyvV36",
+            .url = "git+https://github.com/dnjulek/vapoursynth-zig.git#2320cc01b6e20df4cc060ec136ee2d357e2be414",
+            .hash = "vapoursynth-5.0.0-jLYMQ5-sAwAik9QdyapululCUPjFk9SDUL3ZPHIHanp4",
         },
         .avisynth = .{
-            // Upstream ec20bfa with the Zig 0.17 C-translation migration.
-            .path = "vendor/avisynth-zig",
+            .url = "git+https://github.com/dnjulek/avisynth-zig.git#bd441827460e5589fe05540320ef3b022186ee4b",
+            .hash = "avisynth-0.2.0-o4p8CwyIAgCQCCNI2CVmizyRWUL7fErMzA1-w4SpS5LI",
         },
     },
     .paths = .{

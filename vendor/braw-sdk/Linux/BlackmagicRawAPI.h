@@ -74,7 +74,7 @@ BMD_CONST REFIID IID_IBlackmagicRawFilesystem                     = /* 48640A3F-
 BMD_CONST REFIID IID_IBlackmagicRawFile                           = /* 9D0B46AB-C9DC-4BFB-8DDF-5E5A8F19BEFC */ { 0x9D,0x0B,0x46,0xAB,0xC9,0xDC,0x4B,0xFB,0x8D,0xDF,0x5E,0x5A,0x8F,0x19,0xBE,0xFC };
 BMD_CONST REFIID IID_IBlackmagicRawClipAccelerometerMotion        = /* 983AACBB-F469-40C9-AA81-345B0B7CCD05 */ { 0x98,0x3A,0xAC,0xBB,0xF4,0x69,0x40,0xC9,0xAA,0x81,0x34,0x5B,0x0B,0x7C,0xCD,0x05 };
 BMD_CONST REFIID IID_IBlackmagicRawClipGyroscopeMotion            = /* 00543A2C-FDED-4C79-A60C-A460415F0296 */ { 0x00,0x54,0x3A,0x2C,0xFD,0xED,0x4C,0x79,0xA6,0x0C,0xA4,0x60,0x41,0x5F,0x02,0x96 };
-BMD_CONST REFIID IID_IBlackmagicRawClipPDAFData                   = /* AAE71534-F951-4062-B6A9-69B8808CD267 */ { 0xAA,0xE7,0x15,0x34,0xF9,0x51,0x40,0x62,0xB6,0xA9,0x69,0xB8,0x80,0x8C,0xD2,0x67 };
+BMD_CONST REFIID IID_IBlackmagicRawClipPDAFData                   = /* 0AFE3839-B3AC-42D0-A111-E3D7F45D6390 */ { 0x0A,0xFE,0x38,0x39,0xB3,0xAC,0x42,0xD0,0xA1,0x11,0xE3,0xD7,0xF4,0x5D,0x63,0x90 };
 BMD_CONST REFIID IID_IBlackmagicRawAudioBuffer                    = /* 6FCA661F-35AA-469A-AFCE-3012B40760CC */ { 0x6F,0xCA,0x66,0x1F,0x35,0xAA,0x46,0x9A,0xAF,0xCE,0x30,0x12,0xB4,0x07,0x60,0xCC };
 BMD_CONST REFIID IID_IBlackmagicRawFrame                          = /* A500B253-1808-4EF2-8692-D23C692404EA */ { 0xA5,0x00,0xB2,0x53,0x18,0x08,0x4E,0xF2,0x86,0x92,0xD2,0x3C,0x69,0x24,0x04,0xEA };
 BMD_CONST REFIID IID_IBlackmagicRawFrameEx                        = /* F8C6C374-D7FB-4BD3-AD0B-C533464FF450 */ { 0xF8,0xC6,0xC3,0x74,0xD7,0xFB,0x4B,0xD3,0xAD,0x0B,0xC5,0x33,0x46,0x4F,0xF4,0x50 };
@@ -759,8 +759,7 @@ public:
     virtual HRESULT GetSampleImageHeightInPixels (/* out */ uint32_t* sampleImageHeightInPixelsOut) = 0;
     virtual HRESULT GetSampleImageBytesPerPixel (/* out */ uint32_t* sampleImageBytesPerPixelOut) = 0;
     virtual HRESULT GetSampleSize (/* out */ uint32_t* sampleSizeOut) = 0;
-    virtual HRESULT GetSampleCount (/* out */ uint32_t* sampleCountOut) = 0;
-    virtual HRESULT GetSampleImages (/* in */ uint64_t sampleIndex, /* out */ uint8_t* leftSampleImageDataOut, /* out */ uint8_t* rightSampleImageDataOut, /* in */ uint32_t sampleImageDataSize) = 0;
+    virtual HRESULT GetSampleImagesForFrame (/* in */ uint64_t frameIndex, /* out */ uint8_t* leftSampleImageDataOut, /* out */ uint8_t* rightSampleImageDataOut, /* in */ uint32_t sampleImageDataSize) = 0;
 
 protected:
     virtual ~IBlackmagicRawClipPDAFData () {} // call Release method to drop reference count

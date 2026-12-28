@@ -31,7 +31,7 @@ for tool in 7z cpio tar; do
     command -v "$tool" >/dev/null || { echo "error: '$tool' is required" >&2; exit 1; }
 done
 
-SDK_VERSION=6.0
+SDK_VERSION=6.1
 MAC_ZIP="$SRC/Blackmagic_RAW_Macintosh_$SDK_VERSION.zip"
 LINUX_TAR="$SRC/Blackmagic_RAW_Linux_$SDK_VERSION.tar.tar"
 WIN_ZIP="$SRC/Blackmagic_RAW_Windows_$SDK_VERSION.zip"
@@ -41,7 +41,7 @@ WIN_ZIP="$SRC/Blackmagic_RAW_Windows_$SDK_VERSION.zip"
 
 # Authenticate the release inputs: everything extracted here ends up inside
 # the shipped wheels/zips, so a swapped or corrupted archive must not pass
-# silently. The manifest pins the exact SDK 6.0 downloads this repo builds
+# silently. The manifest pins the exact SDK 6.1 downloads this repo builds
 # against; BRAW_SDK_SKIP_VERIFY=1 bypasses it for other SDK versions.
 MANIFEST="$REPO/tools/sdk-manifest.sha256"
 if [ "${BRAW_SDK_SKIP_VERIFY:-0}" != "1" ]; then

@@ -21,8 +21,7 @@ pip install vapoursynth-brawsource
 The wheels are baseline x86-64; for the faster `-v3` builds (AVX2/F16C)
 or the AviSynth+ plugin, grab a release zip below.
 
-System requirements: macOS 13.4+ with the release zips; PyPI wheels require
-macOS 14+ because pip cannot express the runtime's 13.4 minimum. On Linux
+System requirements: macOS 14+, the minimum of the bundled runtime. On Linux
 the bundled runtime additionally needs the system `libGL.so.1` (Mesa) and
 `libuuid.so.1` — present on practically every desktop distribution.
 
@@ -100,10 +99,8 @@ reported by the existing `BRAWColorScienceGen` prop.
 
 ## Building
 
-Zig 0.17.0; BRAW SDK headers and the AviSynth binding are vendored. The
-binding includes a Zig 0.17 compatibility patch documented in
-`vendor/avisynth-zig/README.md`. Other pinned build dependencies are
-downloaded automatically on the first build.
+Zig 0.17.0. The BRAW SDK headers are vendored; the pinned VapourSynth and
+AviSynth bindings are downloaded automatically on the first build.
 
 ```sh
 zig build                  # plugins into zig-out/{vapoursynth,avisynth}, braw-probe into zig-out/bin
@@ -112,7 +109,7 @@ zig build release          # all targets, ReleaseFast, into zig-out/release/
 tools/extract-sdk.sh       # unpack SDK/runtime into third_party/ (dev/tests)
 ```
 
-The SDK extractor expects the Blackmagic RAW 6.0 Mac, Linux and Windows
+The SDK extractor expects the Blackmagic RAW 6.1 Mac, Linux and Windows
 archives in `SDK-Sources/` and verifies them against `tools/sdk-manifest.sha256`.
 Use `tools/extract-sdk.sh --force` to replace an extracted older SDK.
 
