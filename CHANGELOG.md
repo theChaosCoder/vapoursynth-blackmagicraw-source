@@ -6,6 +6,7 @@
 - `lut=False` decodes without the clip's 3D LUT.
 - Frame props `BRAWLensShadingEnabled`, `BRAWLensDistortionCorrectionEnabled`
   and `BRAWLensChromaticAberrationCorrectionEnabled`.
+- Frame prop `BRAWSidecarError` and a VapourSynth warning for broken sidecars.
 
 ### Changed
 - Update the Blackmagic RAW SDK and bundled runtimes to 6.1. This adds clips

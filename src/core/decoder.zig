@@ -189,6 +189,9 @@ pub const Info = struct {
     cicp_primaries: ?i64,
 };
 
+/// Clip prop with the sidecar problems reported by the SDK.
+pub const sidecar_error_prop = "BRAWSidecarError";
+
 pub const OpenError = error{
     LibraryNotFound,
     FactoryFailed,
@@ -497,8 +500,51 @@ fn cbReadAudioComplete(_: *anyopaque, _: *api.IBlackmagicRawJob, _: api.HRESULT,
 fn cbDecodeComplete(_: *anyopaque, _: *api.IBlackmagicRawJob, _: api.HRESULT) callconv(.c) void {}
 fn cbTrimProgress(_: *anyopaque, _: *api.IBlackmagicRawJob, _: f32) callconv(.c) void {}
 fn cbTrimComplete(_: *anyopaque, _: *api.IBlackmagicRawJob, _: api.HRESULT) callconv(.c) void {}
-fn cbSidecarWarn(_: *anyopaque, _: *api.IBlackmagicRawClip, _: api.StringRaw, _: u32, _: api.StringRaw) callconv(.c) void {}
-fn cbSidecarErr(_: *anyopaque, _: *api.IBlackmagicRawClip, _: api.StringRaw, _: u32, _: api.StringRaw) callconv(.c) void {}
+
+/// Collects what the SDK reports about a broken sidecar. It calls back from
+/// inside OpenClip, on the thread that opens the clip.
+const SidecarReport = struct {
+    gpa: std.mem.Allocator,
+    text: std.ArrayList(u8) = .empty,
+    warnings: usize = 0,
+
+    const max_warnings = 10;
+    const Kind = enum { ignored, @"error" };
+    threadlocal var active: ?*SidecarReport = null;
+
+    fn add(kind: Kind, file_raw: api.StringRaw, line: u32, info_raw: api.StringRaw) void {
+        const self = active orelse return;
+        if (kind == .ignored) {
+            self.warnings += 1;
+            if (self.warnings > max_warnings) return;
+        }
+        const file = strings.dupe(self.gpa, file_raw, false) catch return;
+        defer self.gpa.free(file);
+        const info = strings.dupe(self.gpa, info_raw, false) catch return;
+        defer self.gpa.free(info);
+        self.text.print(self.gpa, "{s}{s}:{d}: {s}: {s}", .{
+            if (self.text.items.len > 0) "\n" else "", file, line, @tagName(kind), info,
+        }) catch {};
+    }
+
+    /// Owned text, null if there was no report.
+    fn finish(self: *SidecarReport) std.mem.Allocator.Error!?[:0]u8 {
+        if (self.text.items.len == 0) return null;
+        if (self.warnings > max_warnings) {
+            try self.text.print(self.gpa, "\n{d} more ignored", .{self.warnings - max_warnings});
+        }
+        return try self.text.toOwnedSliceSentinel(self.gpa, 0);
+    }
+};
+
+fn cbSidecarWarn(_: *anyopaque, _: *api.IBlackmagicRawClip, file: api.StringRaw, line: u32, info: api.StringRaw) callconv(.c) void {
+    SidecarReport.add(.ignored, file, line, info);
+}
+
+fn cbSidecarErr(_: *anyopaque, _: *api.IBlackmagicRawClip, file: api.StringRaw, line: u32, info: api.StringRaw) callconv(.c) void {
+    SidecarReport.add(.@"error", file, line, info);
+}
+
 fn cbPreparePipeline(_: *anyopaque, _: ?*anyopaque, _: api.HRESULT) callconv(.c) void {}
 
 const callback_methods: api.CallbackMethods = .{
@@ -866,7 +912,12 @@ pub const Decoder = struct {
             return error.OpenClipFailed;
         };
         defer path_s.deinit(gpa);
-        self.clip = self.codec.openClip(path_s.raw) catch {
+        var report: SidecarReport = .{ .gpa = gpa };
+        defer report.text.deinit(gpa);
+        SidecarReport.active = &report;
+        const opened = self.codec.openClip(path_s.raw);
+        SidecarReport.active = null;
+        self.clip = opened catch {
             err_detail.* = std.fmt.allocPrint(gpa, "OpenClip failed for '{s}' (not a .braw file, or unreadable)", .{path}) catch null;
             return error.OpenClipFailed;
         };
@@ -885,6 +936,7 @@ pub const Decoder = struct {
         }
 
         try self.collectClipInfo(opts);
+        if (try report.finish()) |text| try self.clip_props.append(gpa, sidecar_error_prop, .{ .string = text });
         return self;
     }
 

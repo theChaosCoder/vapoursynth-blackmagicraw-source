@@ -72,7 +72,8 @@ Parameters (both frameworks):
 Defaults decode "as shot": camera metadata plus an auto-applied
 `<clipname>.sidecar` next to the file (reported via the
 `BRAWSidecarAttached` prop; parameters override both). A 3D LUT is applied
-after `gamma`/`gamut`.
+after `gamma`/`gamut`. Sidecar entries the SDK rejects are listed in the
+`BRAWSidecarError` prop and, in VapourSynth, in the log.
 
 Frame props: `_DurationNum/Den`, `_AbsoluteTime`, `_Matrix`, `_Range` (AviSynth: `_ColorRange`)
 (+`_Transfer`/`_Primaries` for standard gamma/gamut without 3D LUT), plus

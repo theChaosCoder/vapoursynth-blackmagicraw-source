@@ -484,6 +484,13 @@ fn sourceCreate(in_map: ?*const vs.Map, out_map: ?*vs.Map, user_data: ?*anyopaqu
         .fps = info.fps,
     };
 
+    if (dec.clip_props.get(core_mod.decoder.sidecar_error_prop)) |problems| {
+        if (std.fmt.allocPrintSentinel(allocator, "braw.Source: problems in the sidecar file:\n{s}", .{problems.string}, 0)) |msg| {
+            defer allocator.free(msg);
+            zapi.logMessage(.Warning, msg);
+        } else |_| {}
+    }
+
     // Parallel: decodeFrame is fully thread-safe (per-request state, mutexed
     // job submission, pooled staging) and the SDK pipelines concurrent read
     // jobs — serializing getFrame would cap throughput at one decode's

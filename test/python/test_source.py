@@ -301,6 +301,39 @@ def test_lut():
         check("_Transfer" not in props, f"native spaces stay untagged, lut={value}")
 
 
+def test_sidecar_errors():
+    """Problems in the sidecar are reported in a frame prop and in the log."""
+    import tempfile
+
+    many = ",\n".join(f'"key{i}": 1' for i in range(30))
+    cases = {
+        "good": ('{\n"viewing_gamma": "Rec.709"\n}', 1, None),
+        "comma": ('{\n"viewing_gamma": "Rec.709"\n"iso": 400\n}', 0,
+                  "comma.sidecar:3: error: PARSE FAILURE"),
+        "value": ('{\n"viewing_gamma": "Nöpe"\n}', 1, "value.sidecar:2: ignored: Nöpe"),
+        "many": (f"{{\n{many}\n}}", 1, "many.sidecar:11: ignored: key9\n20 more ignored"),
+        "both": (f'{{\n{many}\n"iso": 400\n}}', 0, "both.sidecar:32: error: PARSE FAILURE\n20 more ignored"),
+    }
+    log = []
+    handler = core.add_log_handler(lambda level, msg: log.append((level, msg)))
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, (text, attached, message) in cases.items():
+            clip = Path(tmp, f"{name}.braw")
+            clip.symlink_to(SDK_SAMPLE.resolve())
+            clip.with_suffix(".sidecar").write_text(text, encoding="utf-8")
+            log.clear()
+            props = open_clip(clip, scale=8).get_frame(0).props
+            check(props["BRAWSidecarAttached"] == attached, f"sidecar {name}: attached")
+            got = props.get("BRAWSidecarError")
+            if message is None:
+                check(got is None and not log, f"sidecar {name}: {got} {log}")
+            else:
+                check(got.endswith(message), f"sidecar {name}: {got}")
+                check([m.endswith(got) and lv == vs.MESSAGE_TYPE_WARNING for lv, m in log] == [True],
+                      f"sidecar {name}: log {log}")
+    core.remove_log_handler(handler)
+
+
 def test_unusable_library():
     """A library that cannot be used must not block a later, good one."""
     import subprocess
@@ -466,7 +499,7 @@ def main():
     if SDK_SAMPLE.exists() and LIBPATH.exists():
         tests += [test_sdk_sample, test_formats, test_scale, test_errors,
                   test_processing_overrides, test_lut, test_lens_correction_props,
-                  test_unusable_library, test_plugin_dir_deps_discovery]
+                  test_sidecar_errors, test_unusable_library, test_plugin_dir_deps_discovery]
         if (REPO / "test/oracle/bin/dump_frame").exists():
             tests += [test_oracle_byte_exact, test_audio]
         else:
