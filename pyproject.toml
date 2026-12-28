@@ -27,7 +27,7 @@ name = "vapoursynth-brawsource"
 version = "0.5.0"
 description = "Blackmagic RAW (.braw) source plugin for VapourSynth — batteries included (bundles the Blackmagic RAW runtime)"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [
@@ -46,7 +46,8 @@ classifiers = [
     "Topic :: Multimedia :: Video",
     "Topic :: Multimedia :: Video :: Conversion",
 ]
-dependencies = ["VapourSynth>=66"]
+# R74 is the first release that loads plugins installed by pip.
+dependencies = ["VapourSynth>=74"]
 
 [project.urls]
 Homepage   = "https://github.com/theChaosCoder/vapoursynth-blackmagicraw-source"

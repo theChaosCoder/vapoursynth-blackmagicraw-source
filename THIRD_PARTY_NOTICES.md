@@ -14,14 +14,24 @@ clause 1.1(d) (<https://www.blackmagicdesign.com/developer>). The SDK's own
 license and third-party attribution documents are included alongside the
 bundled libraries as `License.rtf` and `Third Party Licenses.rtf`.
 
-## libc++ / libc++abi (compiled into the AviSynth plugin)
+## Zig standard library and compiler-rt (compiled into all plugins)
 
-The AviSynth plugin DLL statically links Zig's bundled LLVM libc++ for
-the C++ API loader below, licensed under the Apache License v2.0 with
-LLVM Exceptions. Full text:
+MIT License, Copyright (c) Zig contributors. Full text:
+`THIRD_PARTY_LICENSES/zig.LICENSE`. Source: <https://codeberg.org/ziglang/zig>.
+
+Parts of compiler-rt are ported from musl (MIT License). Full text:
+`THIRD_PARTY_LICENSES/musl.COPYRIGHT`. Source: <https://musl.libc.org>.
+
+## mingw-w64 runtime (compiled into the Windows plugins)
+
+Zope Public License 2.1 and others. Full text:
+`THIRD_PARTY_LICENSES/mingw-w64.COPYING`. Source: <https://www.mingw-w64.org>.
+
+## libc++ / libc++abi / libunwind (compiled into the AviSynth plugin)
+
+Apache License v2.0 with LLVM Exceptions. Full text:
 `THIRD_PARTY_LICENSES/libcxx.LICENSE`. Source:
-<https://github.com/llvm/llvm-project>. The BRAW 6.1 Linux API libraries
-do not require separate bundled libc++/libc++abi shared libraries.
+<https://github.com/llvm/llvm-project>.
 
 ## vapoursynth-zig (compiled into the VapourSynth plugin)
 

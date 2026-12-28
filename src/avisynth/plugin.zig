@@ -269,11 +269,49 @@ const arg_gamutcompression = 13;
 const arg_allmetaprops = 14;
 const arg_threads = 15;
 const arg_libpath = 16;
+const arg_lut = 17;
 
 const params_string =
     "s[bitdepth]i[fp]b[audio]b[scale]i[kelvin]i[tint]i[exposure]f[iso]i" ++
     "[gamma]s[gamut]s[colorscience]i[highlightrecovery]b[gamutcompression]b" ++
-    "[allmetaprops]b[threads]i[libpath]s";
+    "[allmetaprops]b[threads]i[libpath]s[lut]b";
+
+const win = struct {
+    const CP_ACP: c_uint = 0;
+    const INVALID_FILE_ATTRIBUTES: u32 = 0xFFFF_FFFF;
+    extern "kernel32" fn MultiByteToWideChar(c_uint, u32, [*]const u8, c_int, ?[*]u16, c_int) callconv(.winapi) c_int;
+    extern "kernel32" fn GetFileAttributesW([*:0]const u16) callconv(.winapi) u32;
+};
+
+/// Script strings are the raw bytes of the script file: UTF-8 or the system
+/// code page. The core needs UTF-8. Some code page strings are also valid
+/// UTF-8, then the reading that names an existing file wins.
+fn pathToUtf8(arena: std.mem.Allocator, path: []const u8) error{OutOfMemory}![]const u8 {
+    const is_utf8 = std.unicode.utf8ValidateSlice(path);
+    if (is_utf8 and try pathExists(arena, path)) return path;
+    const converted = try codePageToUtf8(arena, path) orelse return path;
+    return if (is_utf8 and !try pathExists(arena, converted)) path else converted;
+}
+
+fn codePageToUtf8(arena: std.mem.Allocator, str: []const u8) error{OutOfMemory}!?[]const u8 {
+    const len = std.math.cast(c_int, str.len) orelse return null;
+    const wide_len = win.MultiByteToWideChar(win.CP_ACP, 0, str.ptr, len, null, 0);
+    if (wide_len <= 0) return null;
+    const wide = try arena.alloc(u16, @intCast(wide_len));
+    if (win.MultiByteToWideChar(win.CP_ACP, 0, str.ptr, len, wide.ptr, wide_len) != wide_len) return null;
+    return std.unicode.utf16LeToUtf8Alloc(arena, wide) catch |e| switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => null,
+    };
+}
+
+fn pathExists(arena: std.mem.Allocator, path: []const u8) error{OutOfMemory}!bool {
+    const wide = std.unicode.utf8ToUtf16LeAllocZ(arena, path) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return false,
+    };
+    return win.GetFileAttributesW(wide.ptr) != win.INVALID_FILE_ATTRIBUTES;
+}
 
 fn createBRAWSource(env: ?*Env, args: Val, user_data: ?*anyopaque) callconv(.c) Val {
     _ = user_data;
@@ -327,18 +365,27 @@ fn createBRAWSource(env: ?*Env, args: Val, user_data: ?*anyopaque) callconv(.c) 
         asInt(argAt(args, arg_colorscience)),
         asBool(argAt(args, arg_highlightrecovery)),
         asBool(argAt(args, arg_gamutcompression)),
+        asBool(argAt(args, arg_lut)),
     ) catch |e| return errorVal(env, override_err_msg(e));
 
     const collect_all = asBool(argAt(args, arg_allmetaprops)) orelse false;
     const threads: u32 = if (asInt(argAt(args, arg_threads))) |t| std.math.cast(u32, t) orelse
         return errorVal(env, "BRAWSource: threads must be >= 0") else 0;
-    const libpath = asStr(argAt(args, arg_libpath));
+
+    var path_arena: std.heap.ArenaAllocator = .init(allocator);
+    defer path_arena.deinit();
+    const source_utf8 = pathToUtf8(path_arena.allocator(), source) catch
+        return errorVal(env, "BRAWSource: out of memory");
+    const libpath = if (asStr(argAt(args, arg_libpath))) |p|
+        pathToUtf8(path_arena.allocator(), p) catch return errorVal(env, "BRAWSource: out of memory")
+    else
+        null;
 
     var dir_buf: [1024]u8 = undefined;
     const plugin_dir = moduleDir(&dir_buf);
 
     var err_detail: ?[]u8 = null;
-    const dec = core_mod.Decoder.open(allocator, source, .{
+    const dec = core_mod.Decoder.open(allocator, source_utf8, .{
         .libpath = libpath,
         .plugin_dir = plugin_dir,
         .threads = threads,
@@ -349,13 +396,13 @@ fn createBRAWSource(env: ?*Env, args: Val, user_data: ?*anyopaque) callconv(.c) 
         .clip_overrides = clip_overrides,
     }, &err_detail) catch |e| {
         defer if (err_detail) |ed| allocator.free(ed);
-        var buf: [4096]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "BRAWSource: failed to open '{s}': {s}{s}{s}", .{
+        const msg = std.fmt.allocPrint(allocator, "BRAWSource: failed to open '{s}': {s}{s}{s}", .{
             source,
             @errorName(e),
             if (err_detail != null) " - " else "",
             if (err_detail) |ed| ed else "",
-        }) catch "BRAWSource: open failed";
+        }) catch return errorVal(env, "BRAWSource: out of memory");
+        defer allocator.free(msg);
         return errorVal(env, msg);
     };
 

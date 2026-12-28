@@ -45,13 +45,14 @@ const cf = if (is_macos) struct {
                 return @ptrCast(@alignCast(p));
             }
         }.f;
-        fns = .{
+        const table: Fns = .{
             .getLength = sym(@FieldType(Fns, "getLength"), h, "CFStringGetLength") orelse return,
             .maxSize = sym(@FieldType(Fns, "maxSize"), h, "CFStringGetMaximumSizeForEncoding") orelse return,
             .getCString = sym(@FieldType(Fns, "getCString"), h, "CFStringGetCString") orelse return,
             .createWithBytes = sym(@FieldType(Fns, "createWithBytes"), h, "CFStringCreateWithBytes") orelse return,
             .release = sym(@FieldType(Fns, "release"), h, "CFRelease") orelse return,
         };
+        fns = table;
     }
 
     fn get() ?*const Fns {

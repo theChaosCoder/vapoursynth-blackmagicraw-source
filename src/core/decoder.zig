@@ -72,10 +72,12 @@ pub const ClipOverrides = struct {
     colorscience: ?u16 = null,
     highlight_recovery: ?bool = null,
     gamut_compression: ?bool = null,
+    /// false: switch off the 3D LUT the clip or its sidecar selects.
+    lut: bool = true,
 
     pub fn any(self: ClipOverrides) bool {
         return self.gamma != null or self.gamut != null or self.colorscience != null or
-            self.highlight_recovery != null or self.gamut_compression != null;
+            self.highlight_recovery != null or self.gamut_compression != null or !self.lut;
     }
 };
 
@@ -117,12 +119,14 @@ pub fn clipOverridesFromParams(
     colorscience: ?i64,
     highlight_recovery: ?bool,
     gamut_compression: ?bool,
+    lut: ?bool,
 ) OverrideError!ClipOverrides {
     var o: ClipOverrides = .{
         .gamma = gamma,
         .gamut = gamut,
         .highlight_recovery = highlight_recovery,
         .gamut_compression = gamut_compression,
+        .lut = lut orelse true,
     };
     if (colorscience) |v| o.colorscience = std.math.cast(u16, v) orelse return error.ColorScienceOutOfRange;
     return o;
@@ -179,14 +183,14 @@ pub const Info = struct {
     audio: ?AudioInfo,
     /// CICP codes for the EFFECTIVE gamma/gamut (override, else clip
     /// metadata) when they correspond to a standard; null for the
-    /// Blackmagic-native spaces.
+    /// Blackmagic-native spaces and while a 3D LUT is applied, whose output
+    /// space is unknown.
     cicp_transfer: ?i64,
     cicp_primaries: ?i64,
 };
 
 pub const OpenError = error{
     LibraryNotFound,
-    SymbolNotFound,
     FactoryFailed,
     CodecFailed,
     UnsupportedRuntime,
@@ -310,10 +314,12 @@ const Request = struct {
 // Callback implementation (the one COM interface we provide to the SDK)
 // ---------------------------------------------------------------------------
 
+/// Holds no state (callbacks find their request through the job). Static, so
+/// that a late callback->Release() of the SDK never hits freed memory.
 const CallbackShell = extern struct {
     v: *const api.CallbackVTable,
-    decoder: *Decoder,
 };
+var callback_shell: CallbackShell = .{ .v = &callback_vtable };
 
 fn cbQi(_: *anyopaque, _: api.RefIid, out: *?*anyopaque) callconv(.c) api.HRESULT {
     out.* = null;
@@ -413,6 +419,7 @@ fn cbProcessComplete(_: *anyopaque, job: *api.IBlackmagicRawJob, hr: api.HRESULT
     }
 
     if (hr != api.S_OK) {
+        req.decoder.decode_failed.store(true, .monotonic);
         req.fail(hr, "decode/process");
         return;
     }
@@ -680,7 +687,6 @@ pub const Decoder = struct {
     clip_ex: ?*api.IBlackmagicRawClipEx,
     audio_if: ?*api.IBlackmagicRawClipAudio,
     clip_attrs: ?*api.IBlackmagicRawClipProcessingAttributes,
-    callback: CallbackShell,
     submit_mutex: sync.Mutex = .{},
     audio_mutex: sync.Mutex = .{},
 
@@ -709,18 +715,19 @@ pub const Decoder = struct {
     pinned_pool: std.ArrayList([]u8) = .empty,
     metal_pool: std.ArrayList(metal.Staging) = .empty,
     pinned_mutex: sync.Mutex = .{},
-    // CUDA-direct experiment: DtoH straight into the (already page-locked) VS
-    // frame planes, bypassing the pinned staging buffer + CPU plane copy.
-    // reg_pool caches host addresses registered via cuMemHostRegister (VS
-    // reuses frame buffers, so registration amortises). Toggled by env for A/B.
+    // CUDA-direct: DtoH straight into the VS frame planes, bypassing the
+    // pinned staging buffer + CPU plane copy. Toggled by env for A/B.
     cuda_direct: bool = true,
-    cuda_pin: bool = true,
     // Async-stream spike: issue the direct DtoH on a pooled non-blocking stream
     // (instead of the default stream) so it overlaps the SDK's next decode.
     cuda_stream: bool = true,
     stream_pool: std.ArrayList(cuda.Stream) = .empty,
-    reg_pool: std.ArrayList(usize) = .empty,
-    reg_failed: std.ArrayList(usize) = .empty, // addresses cuMemHostRegister rejected
+    // Caps the decoded images held in GPU memory (set in open()). The host may
+    // call from every hardware thread, and more frames in flight than this
+    // only cost memory.
+    gpu_slots: sync.Semaphore,
+    // A decode job failed. FlushJobs may then wait forever, see close().
+    decode_failed: std.atomic.Value(bool) = .init(false),
     // direct-vs-fallback copy counters, shared by the CUDA and OpenCL paths
     // (pipelines are mutually exclusive per decoder)
     gpu_fast: std.atomic.Value(usize) = std.atomic.Value(usize).init(0),
@@ -750,14 +757,16 @@ pub const Decoder = struct {
         var diag: ?[]u8 = null;
         const lib = loader.acquire(gpa, opts.libpath, opts.plugin_dir, &diag) catch |e| {
             if (diag) |dtext| {
-                err_detail.* = std.fmt.allocPrint(gpa, "BlackmagicRawAPI library not found; searched:\n{s}", .{dtext}) catch null;
+                err_detail.* = std.fmt.allocPrint(gpa, "{s}; searched:\n{s}", .{
+                    if (e == error.UnsupportedRuntime)
+                        "Blackmagic RAW 6.0 or newer is required"
+                    else
+                        "no usable Blackmagic RAW library",
+                    dtext,
+                }) catch null;
                 gpa.free(dtext);
             }
-            return switch (e) {
-                error.OutOfMemory => error.OutOfMemory,
-                error.SymbolNotFound => error.SymbolNotFound,
-                else => error.LibraryNotFound,
-            };
+            return e;
         };
         errdefer loader.release(lib);
 
@@ -772,15 +781,10 @@ pub const Decoder = struct {
             .clip_ex = null,
             .audio_if = null,
             .clip_attrs = null,
-            .callback = .{ .v = &callback_vtable, .decoder = self },
             .pipeline = opts.pipeline,
+            // Scaled images are smaller, and their speed drops with only 4.
+            .gpu_slots = .{ .permits = if (opts.scale == .full) 4 else 8 },
             .cuda_direct = envFlag("BRAW_CUDA_DIRECT", true),
-            // OFF by default: registering host-owned (VS) frame planes is
-            // ~25% faster DtoH, but the registrations outlive our control —
-            // after close+reopen in one process cuCtxCreate fails with
-            // CUDA_ERROR_ALREADY_MAPPED (orphaned page-locks on recycled
-            // buffers). Opt in per env when the process opens one clip once.
-            .cuda_pin = envFlag("BRAW_CUDA_PIN", false),
             .cuda_stream = envFlag("BRAW_CUDA_STREAM", true),
             .ocl_direct = envFlag("BRAW_OCL_DIRECT", true),
             // provisional when depth is auto; finalized in collectClipInfo
@@ -799,11 +803,7 @@ pub const Decoder = struct {
         self.factory = lib.createFactory() orelse return error.FactoryFailed;
         errdefer api.release(self.factory);
 
-        self.codec = self.factory.createCodec() catch |e| {
-            if (e == error.UnsupportedRuntime)
-                err_detail.* = gpa.dupe(u8, "Blackmagic RAW 6.0 or newer is required") catch null;
-            return e;
-        };
+        self.codec = try self.factory.createCodec();
         errdefer {
             self.codec.flushJobs();
             api.release(self.codec);
@@ -855,12 +855,16 @@ pub const Decoder = struct {
 
         // without the callback every submitted job would complete into the
         // void and each decodeFrame would hang; refuse to open instead
-        if (self.codec.setCallback(@ptrCast(&self.callback)) != api.S_OK) {
+        if (self.codec.setCallback(@ptrCast(&callback_shell)) != api.S_OK) {
             err_detail.* = std.fmt.allocPrint(gpa, "the SDK rejected the completion callback (SetCallback failed)", .{}) catch null;
             return error.CodecFailed;
         }
 
-        var path_s = strings.make(gpa, path) catch return error.OutOfMemory;
+        var path_s = strings.make(gpa, path) catch |e| {
+            if (e == error.OutOfMemory) return error.OutOfMemory;
+            err_detail.* = gpa.dupe(u8, "the path is not valid UTF-8") catch null;
+            return error.OpenClipFailed;
+        };
         defer path_s.deinit(gpa);
         self.clip = self.codec.openClip(path_s.raw) catch {
             err_detail.* = std.fmt.allocPrint(gpa, "OpenClip failed for '{s}' (not a .braw file, or unreadable)", .{path}) catch null;
@@ -916,7 +920,10 @@ pub const Decoder = struct {
         value: []const u8,
         name: []const u8,
     ) OpenError!void {
-        var owned = strings.make(self.gpa, value) catch return error.OutOfMemory;
+        var owned = strings.make(self.gpa, value) catch |e| {
+            if (e == error.OutOfMemory) return error.OutOfMemory;
+            return self.attrRejected(err_detail, name);
+        };
         defer owned.deinit(self.gpa);
         try self.setClipAttr(err_detail, ca, attr, api.variantString(owned.raw), name);
     }
@@ -944,39 +951,71 @@ pub const Decoder = struct {
         if (o.gamut_compression) |b| {
             try self.setClipAttr(err_detail, ca, .gamut_compression_enable, api.variantU16(@intFromBool(b)), "gamutcompression");
         }
+        if (!o.lut) {
+            try self.setClipAttrString(err_detail, ca, .post_3dlut_mode, "Disabled", "lut");
+        }
+    }
+
+    /// Read one effective clip processing attribute: the overrides, or the
+    /// as-shot/sidecar defaults decode uses without them. `.empty` when the
+    /// SDK has no value. Caller frees the result.
+    fn readClipAttr(self: *Decoder, attr: api.ClipProcessingAttribute) std.mem.Allocator.Error!variant.MetaValue {
+        var ca_opt = self.clip_attrs;
+        const owned = ca_opt == null;
+        if (owned and self.clip.v.cloneClipProcessingAttributes(self.clip, &ca_opt) != api.S_OK) return .empty;
+        const ca = ca_opt orelse return .empty;
+        defer if (owned) api.release(ca);
+
+        var v: api.Variant = .empty;
+        variant.variantInit(self.lib, &v);
+        defer variant.variantClear(self.lib, &v);
+        if (ca.v.getClipAttribute(ca, attr, &v) != api.S_OK) return .empty;
+        return variant.toMeta(self.gpa, self.lib, &v) catch |e| {
+            if (e == error.OutOfMemory) return error.OutOfMemory;
+            return .empty;
+        };
     }
 
     /// These SDK 6 flags are processing attributes, not metadata iterator
-    /// entries. Read the effective overrides, or clone the as-shot/sidecar
-    /// defaults used by decode when no override attributes are supplied.
+    /// entries. Missing/unsupported ones must not look like a known 0.
     fn collectLensCorrectionProps(self: *Decoder) std.mem.Allocator.Error!void {
-        var ca_opt = self.clip_attrs;
-        const owns_attrs = ca_opt == null;
-        if (owns_attrs and self.clip.v.cloneClipProcessingAttributes(self.clip, &ca_opt) != api.S_OK) return;
-        const ca = ca_opt orelse return;
-        defer if (owns_attrs) api.release(ca);
-
         const attrs = [_]struct { attr: api.ClipProcessingAttribute, prop: []const u8 }{
             .{ .attr = .lens_shading_enable, .prop = "BRAWLensShadingEnabled" },
             .{ .attr = .lens_distortion_correction_enable, .prop = "BRAWLensDistortionCorrectionEnabled" },
             .{ .attr = .lens_chromatic_aberration_correction_enable, .prop = "BRAWLensChromaticAberrationCorrectionEnabled" },
         };
         for (attrs) |entry| {
-            var v: api.Variant = .empty;
-            variant.variantInit(self.lib, &v);
-            defer variant.variantClear(self.lib, &v);
-            // Missing/unsupported attributes must not look like a known 0.
-            if (ca.v.getClipAttribute(ca, entry.attr, &v) != api.S_OK) continue;
-            var mv = variant.toMeta(self.gpa, self.lib, &v) catch |e| {
-                if (e == error.OutOfMemory) return error.OutOfMemory;
-                continue;
-            };
+            var mv = try self.readClipAttr(entry.attr);
             defer mv.deinit(self.gpa);
             switch (mv) {
                 .int => |enabled| try self.clip_props.append(self.gpa, entry.prop, .{ .int = @intFromBool(enabled != 0) }),
                 else => {},
             }
         }
+    }
+
+    /// Whether the SDK applies a 3D LUT ("Embedded" or "Sidecar") on top of
+    /// the selected gamma and gamut.
+    fn lutActive(self: *Decoder) std.mem.Allocator.Error!bool {
+        var mode = try self.readClipAttr(.post_3dlut_mode);
+        defer mode.deinit(self.gpa);
+        const name = switch (mode) {
+            .string => |s| s,
+            else => return false,
+        };
+        // A sidecar can select a LUT that does not exist. Its size is missing.
+        const size_attr: api.ClipProcessingAttribute = if (std.mem.eql(u8, name, "Embedded"))
+            .embedded_3dlut_size
+        else if (std.mem.eql(u8, name, "Sidecar"))
+            .sidecar_3dlut_size
+        else
+            return false;
+        var size = try self.readClipAttr(size_attr);
+        defer size.deinit(self.gpa);
+        return switch (size) {
+            .int => |n| n > 0,
+            else => false,
+        };
     }
 
     fn collectClipInfo(self: *Decoder, opts: OpenOptions) OpenError!void {
@@ -1075,6 +1114,7 @@ pub const Decoder = struct {
 
         const eff_gamma: []const u8 = opts.clip_overrides.gamma orelse gamma_buf[0..gamma_len];
         const eff_gamut: []const u8 = opts.clip_overrides.gamut orelse gamut_buf[0..gamut_len];
+        const lut = try self.lutActive();
 
         // automatic depth: 16-bit int, except scene-linear -> 32-bit float
         if (opts.depth == null) {
@@ -1094,8 +1134,8 @@ pub const Decoder = struct {
             .base_frame_index = base_frame,
             .drop_frame_timecode = api.isTrue(drop),
             .audio = audio_info,
-            .cicp_transfer = meta.cicpTransferFromGamma(eff_gamma),
-            .cicp_primaries = meta.cicpPrimariesFromGamut(eff_gamut),
+            .cicp_transfer = if (lut) null else meta.cicpTransferFromGamma(eff_gamma),
+            .cicp_primaries = if (lut) null else meta.cicpPrimariesFromGamut(eff_gamut),
         };
     }
 
@@ -1214,8 +1254,8 @@ pub const Decoder = struct {
 
     /// Borrow a non-blocking stream from the pool (creating one on demand).
     /// Returns null if CUDA is absent or stream creation fails, in which case
-    /// the caller uses the default-stream path. Grows to the requester-thread
-    /// count under fmParallel, one live stream per concurrent DtoH.
+    /// the caller uses the default-stream path. Grows to one live stream per
+    /// concurrent DtoH, limited by gpu_slots.
     fn acquireStream(self: *Decoder) ?cuda.Stream {
         const ctx = if (self.cuda_ctx) |*c| c else return null;
         self.pinned_mutex.lock();
@@ -1299,7 +1339,10 @@ pub const Decoder = struct {
 
     pub fn close(self: *Decoder) void {
         const gpa = self.gpa;
-        self.codec.flushJobs();
+        // All requests are done, this only lets the SDK leave its last callback.
+        // After a failed GPU decode the SDK can lose count of its jobs, and
+        // FlushJobs would never return.
+        if (!self.decode_failed.load(.monotonic)) self.codec.flushJobs();
         if (self.clip_attrs) |a| api.release(a);
         if (self.audio_if) |a| api.release(a);
         if (self.clip_ex) |e| api.release(e);
@@ -1309,9 +1352,6 @@ pub const Decoder = struct {
         if (self.cuda_ctx) |*ctx| {
             for (self.pinned_pool.items) |buf| self.freeStaging(buf);
             self.pinned_pool.deinit(gpa);
-            for (self.reg_pool.items) |addr| ctx.hostUnregister(@ptrFromInt(addr));
-            self.reg_pool.deinit(gpa);
-            self.reg_failed.deinit(gpa);
             for (self.stream_pool.items) |s| ctx.destroyStream(s);
             self.stream_pool.deinit(gpa);
             if (self.cuda_direct and envFlag("BRAW_CUDA_STATS", false)) self.printDirectStats("cuda");
@@ -1437,9 +1477,10 @@ pub const Decoder = struct {
     }
 
     /// DtoH the three tightly-packed device planes into the VS frame planes.
-    /// Optionally page-locks each destination first (cached) so the transfer
-    /// runs at full pinned PCIe rate. Device plane size is derived from the
-    /// resource size (3 equal planes), so this is bit-depth agnostic.
+    /// The planes are not page-locked: the host frees and recycles them, and
+    /// a stale registration sends the copy to the wrong memory. Device plane
+    /// size is derived from the resource size (3 equal planes), so this is
+    /// bit-depth agnostic.
     fn copyCudaPlanesDirect(self: *Decoder, req: *Request, dest: *const formats.Dest, dev: usize) void {
         const ctx = if (self.cuda_ctx) |*c| c else return;
         const plane_bytes: usize = @as(usize, req.pending.size) / 3;
@@ -1451,7 +1492,6 @@ pub const Decoder = struct {
                 req.fail(api.E_FAIL, "missing destination plane");
                 return;
             };
-            if (self.cuda_pin) self.ensureRegistered(dp, dest.strides[i] * dest.height);
             planes[i] = .{
                 .dst = dp,
                 .dst_pitch = dest.strides[i],
@@ -1460,9 +1500,7 @@ pub const Decoder = struct {
                 .height = dest.height,
             };
         }
-        // VS planes are separate allocations; page-sharing between two of them
-        // can leave one partly page-locked, which cuMemcpy2D rejects. On any
-        // failure fall back to the reliable pinned-staging path for this frame.
+        // On any failure fall back to the pinned-staging path for this frame.
         //
         // Default stream serializes the transfer against the SDK's decode; a
         // pooled non-blocking stream lets them overlap. copyPlanesDtoHAsync
@@ -1484,8 +1522,7 @@ pub const Decoder = struct {
     /// Staging path: DtoH into a pooled pinned buffer (async on a pooled
     /// stream when enabled, so it overlaps the SDK's decode work), then CPU
     /// plane copy/de-interleave. Serves the formats the direct path can't
-    /// handle and any frame whose direct cuMemcpy2D failed (partly unpinned
-    /// VS memory).
+    /// handle and any frame whose direct cuMemcpy2D failed.
     fn cudaStagingCopy(self: *Decoder, req: *Request, dest: *const formats.Dest, dev: usize) void {
         const ctx = if (self.cuda_ctx) |*c| c else return;
         const size = req.pending.size;
@@ -1607,27 +1644,6 @@ pub const Decoder = struct {
         };
     }
 
-    /// Page-lock a VS frame plane so DtoH into it runs at pinned PCIe rate.
-    /// Best-effort and cached: VS reuses frame buffers, so each address is
-    /// registered once and stays registered until the decoder closes.
-    fn ensureRegistered(self: *Decoder, ptr: [*]u8, size: usize) void {
-        const ctx = if (self.cuda_ctx) |*c| c else return;
-        const addr = @intFromPtr(ptr);
-        self.pinned_mutex.lock();
-        defer self.pinned_mutex.unlock();
-        for (self.reg_pool.items) |a| if (a == addr) return;
-        for (self.reg_failed.items) |a| if (a == addr) return;
-        ctx.hostRegister(ptr, size) catch {
-            // Remember the rejection (page-sharing with an already-registered
-            // region): retrying every frame costs a page walk each time and
-            // the DtoH just runs pageable for this buffer. Same staleness
-            // caveat as reg_pool if the host recycles the address.
-            self.reg_failed.append(self.gpa, addr) catch {};
-            return;
-        };
-        self.reg_pool.append(self.gpa, addr) catch ctx.hostUnregister(ptr);
-    }
-
     fn readFrameMetaOnly(self: *Decoder, n: u64, out: *FrameMeta) DecodeError!void {
         var req = Request{
             .decoder = self,
@@ -1658,6 +1674,10 @@ pub const Decoder = struct {
             .scale = self.scale.toApi(),
             .collect_all_meta = self.collect_all_meta,
         };
+        // Metal is not limited: unified memory, and no Mac to measure on.
+        const limited = self.pipeline == .cuda or self.pipeline == .opencl;
+        if (limited) self.gpu_slots.acquire();
+        defer if (limited) self.gpu_slots.release();
         try self.submitRead(n, &req);
         self.waitRequest(&req);
         self.finishRequest(&req);

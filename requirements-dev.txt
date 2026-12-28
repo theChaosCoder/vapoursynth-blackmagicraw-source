@@ -1,4 +1,4 @@
-# Tested development environment; host compatibility remains VapourSynth>=66.
+# Tested development environment; the plugin itself runs in VapourSynth R66+.
 VapourSynth==81rc1
 numpy==2.5.3
 vapoursynth-bestsource==22

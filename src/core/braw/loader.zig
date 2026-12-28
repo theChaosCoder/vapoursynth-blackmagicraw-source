@@ -41,8 +41,12 @@ pub const pip_libs_subdir = ".." ++ std.fs.path.sep_str ++ ".." ++ std.fs.path.s
 /// Default install locations of the Blackmagic RAW runtime per OS
 /// (Blackmagic RAW desktop software and DaVinci Resolve).
 pub const default_dirs: []const []const u8 = if (is_windows) &.{
-    "C:\\Program Files\\Blackmagic Design\\Blackmagic RAW\\BlackmagicRawAPI",
-    "C:\\Program Files (x86)\\Blackmagic Design\\Blackmagic RAW\\BlackmagicRawAPI",
+    "C:\\Program Files (x86)\\Blackmagic Design\\Blackmagic RAW\\Blackmagic RAW Player\\BlackmagicRawAPI",
+    "C:\\Program Files (x86)\\Blackmagic Design\\Blackmagic RAW\\Blackmagic RAW Speed Test\\BlackmagicRawAPI",
+    "C:\\Program Files (x86)\\Blackmagic Design\\Blackmagic RAW\\Blackmagic RAW SDK\\Win\\Libraries",
+    "C:\\Program Files\\Blackmagic Design\\Blackmagic RAW\\Blackmagic RAW Player\\BlackmagicRawAPI",
+    "C:\\Program Files\\Blackmagic Design\\Blackmagic RAW\\Blackmagic RAW Speed Test\\BlackmagicRawAPI",
+    "C:\\Program Files\\Blackmagic Design\\Blackmagic RAW\\Blackmagic RAW SDK\\Win\\Libraries",
     "C:\\Program Files\\Blackmagic Design\\DaVinci Resolve",
 } else if (is_macos) &.{
     "/Applications/Blackmagic RAW/Blackmagic RAW SDK/Mac/Libraries",
@@ -64,6 +68,7 @@ const win32 = if (is_windows) struct {
     pub const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x8;
     pub extern "kernel32" fn GetFileAttributesW([*:0]const u16) callconv(.winapi) u32;
     pub extern "kernel32" fn LoadLibraryExW([*:0]const u16, ?*anyopaque, u32) callconv(.winapi) ?*anyopaque;
+    pub extern "kernel32" fn GetLastError() callconv(.winapi) u32;
     pub extern "kernel32" fn GetProcAddress(*anyopaque, [*:0]const u8) callconv(.winapi) ?*const anyopaque;
 } else struct {};
 
@@ -119,7 +124,7 @@ pub const Lib = struct {
 var global: ?*Lib = null;
 var global_mutex: sync.Mutex = .{};
 
-pub const Error = error{ LibraryNotFound, SymbolNotFound, OutOfMemory };
+pub const Error = error{ LibraryNotFound, UnsupportedRuntime, OutOfMemory };
 
 /// Build the candidate list for diagnostics and probing.
 /// `explicit` may be a file or a directory. Caller frees the result.
@@ -191,9 +196,62 @@ fn dlsymFn(comptime T: type, handle: *anyopaque, name: [:0]const u8) ?T {
     return @ptrCast(@alignCast(p));
 }
 
-/// Acquire the shared library handle, loading it on first use.
-/// On failure returns LibraryNotFound; `diagnostics` (optional) receives a
-/// newline-separated list of every path tried (caller frees).
+/// Load one library and check that this plugin can use it: it must export the
+/// API and create a codec with the SDK 6 interface. A rejected library stays
+/// loaded, because the SDK may already have started threads.
+fn loadRuntime(path: [:0]const u8) error{ LoadFailed, NotUsable, UnsupportedRuntime, OutOfMemory }!*Lib {
+    const h = dlopenAbs(path) orelse return error.LoadFailed;
+    const createFactory = dlsymFn(CreateFactoryFn, h, "CreateBlackmagicRawFactoryInstance") orelse
+        return error.NotUsable;
+
+    const factory = createFactory() orelse return error.NotUsable;
+    defer api.release(factory);
+    const codec = factory.createCodec() catch |e| return switch (e) {
+        error.UnsupportedRuntime => error.UnsupportedRuntime,
+        error.CodecFailed => error.NotUsable,
+    };
+    api.release(codec);
+
+    // The Lib registration lives for the rest of the process (the SDK spins
+    // up worker threads; unloading from a plugin is unsafe), so it must not
+    // borrow the caller's allocator.
+    const process_gpa = std.heap.c_allocator;
+    const lib = try process_gpa.create(Lib);
+    errdefer process_gpa.destroy(lib);
+    lib.* = .{
+        .handle = h,
+        .path = undefined,
+        .refs = 1,
+        .createFactory = createFactory,
+        .variantInit = undefined,
+        .variantClear = undefined,
+        .safeArrayAccessData = undefined,
+        .safeArrayUnaccessData = undefined,
+    };
+    // On Windows Variant/SafeArray helpers come from oleaut32 (see
+    // variant.zig); the BRAW dll only provides the factory.
+    if (!is_windows) {
+        lib.variantInit = dlsymFn(VariantFn, h, "VariantInit") orelse return error.NotUsable;
+        lib.variantClear = dlsymFn(VariantFn, h, "VariantClear") orelse return error.NotUsable;
+        lib.safeArrayAccessData = dlsymFn(SafeArrayDataFn, h, "SafeArrayAccessData") orelse return error.NotUsable;
+        lib.safeArrayUnaccessData = dlsymFn(SafeArrayNoArgFn, h, "SafeArrayUnaccessData") orelse return error.NotUsable;
+    }
+    lib.path = try process_gpa.dupeSentinel(u8, path, 0);
+    return lib;
+}
+
+/// Append the system loader's reason for the last failed dlopenAbs.
+fn appendLoadError(gpa: std.mem.Allocator, list: *std.ArrayList(u8)) !void {
+    if (is_windows) return list.print(gpa, " (cannot be loaded, Windows error {d})", .{win32.GetLastError()});
+    const reason = std.c.dlerror() orelse return list.appendSlice(gpa, " (cannot be loaded)");
+    try list.print(gpa, " (cannot be loaded: {s})", .{std.mem.span(reason)});
+}
+
+/// Acquire the shared library handle, loading it on first use. The first
+/// usable candidate wins; unusable ones are skipped and searched again next
+/// time. On failure `diagnostics` (optional) receives a newline-separated
+/// list of every path tried, with the reason if a file was there (caller
+/// frees).
 pub fn acquire(
     gpa: std.mem.Allocator,
     explicit: ?[]const u8,
@@ -211,70 +269,29 @@ pub fn acquire(
     const paths = candidatePaths(gpa, explicit, plugin_dir) catch return error.OutOfMemory;
     defer freeCandidates(gpa, paths);
 
-    // The Lib registration lives for the rest of the process (the SDK spins
-    // up worker threads; unloading from a plugin is unsafe), so it must not
-    // borrow the caller's allocator.
-    const process_gpa = std.heap.c_allocator;
-
-    var handle: ?*anyopaque = null;
-    var loaded_path: ?[:0]u8 = null;
+    var tried: std.ArrayList(u8) = .empty;
+    defer tried.deinit(gpa);
+    var too_old = false;
     for (paths) |p| {
-        if (!pathExists(p)) continue;
-        if (dlopenAbs(p)) |h| {
-            handle = h;
-            loaded_path = process_gpa.dupeSentinel(u8, p, 0) catch return error.OutOfMemory;
-            break;
-        }
-    }
-    const h = handle orelse {
-        if (diagnostics) |d| {
-            var buf: std.ArrayList(u8) = .empty;
-            for (paths) |p| {
-                buf.appendSlice(gpa, p) catch break;
-                buf.append(gpa, '\n') catch break;
+        try tried.appendSlice(gpa, p);
+        if (pathExists(p)) {
+            if (loadRuntime(p)) |lib| {
+                global = lib;
+                return lib;
+            } else |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.LoadFailed => try appendLoadError(gpa, &tried),
+                error.NotUsable => try tried.appendSlice(gpa, " (not a usable Blackmagic RAW library)"),
+                error.UnsupportedRuntime => {
+                    too_old = true;
+                    try tried.appendSlice(gpa, " (older than 6.0)");
+                },
             }
-            d.* = buf.toOwnedSlice(gpa) catch null;
         }
-        return error.LibraryNotFound;
-    };
-
-    const lib = process_gpa.create(Lib) catch return error.OutOfMemory;
-    errdefer process_gpa.destroy(lib);
-
-    // On Windows Variant/SafeArray helpers come from oleaut32 (see
-    // variant.zig); the BRAW dll only provides the factory.
-    if (is_windows) {
-        lib.* = .{
-            .handle = h,
-            .path = loaded_path.?,
-            .refs = 1,
-            .createFactory = dlsymFn(CreateFactoryFn, h, "CreateBlackmagicRawFactoryInstance") orelse
-                return error.SymbolNotFound,
-            .variantInit = undefined,
-            .variantClear = undefined,
-            .safeArrayAccessData = undefined,
-            .safeArrayUnaccessData = undefined,
-        };
-    } else {
-        lib.* = .{
-            .handle = h,
-            .path = loaded_path.?,
-            .refs = 1,
-            .createFactory = dlsymFn(CreateFactoryFn, h, "CreateBlackmagicRawFactoryInstance") orelse
-                return error.SymbolNotFound,
-            .variantInit = dlsymFn(VariantFn, h, "VariantInit") orelse
-                return error.SymbolNotFound,
-            .variantClear = dlsymFn(VariantFn, h, "VariantClear") orelse
-                return error.SymbolNotFound,
-            .safeArrayAccessData = dlsymFn(SafeArrayDataFn, h, "SafeArrayAccessData") orelse
-                return error.SymbolNotFound,
-            .safeArrayUnaccessData = dlsymFn(SafeArrayNoArgFn, h, "SafeArrayUnaccessData") orelse
-                return error.SymbolNotFound,
-        };
+        try tried.append(gpa, '\n');
     }
-
-    global = lib;
-    return lib;
+    if (diagnostics) |d| d.* = tried.toOwnedSlice(gpa) catch null;
+    return if (too_old) error.UnsupportedRuntime else error.LibraryNotFound;
 }
 
 /// Drop a reference. The library intentionally stays loaded until process

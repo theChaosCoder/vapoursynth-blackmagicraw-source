@@ -273,11 +273,76 @@ def test_processing_overrides():
         check("gamma" in str(e), "invalid gamma error names the parameter")
 
     # CICP tagging: standard spaces get _Transfer/_Primaries, native BM none
-    p709 = open_clip(SDK_SAMPLE, gamma="Rec.709", gamut="Rec.709").get_frame(0).props
+    p709 = open_clip(SDK_SAMPLE, gamma="Rec.709", gamut="Rec.709", lut=False).get_frame(0).props
     check(p709["_Transfer"] == 1 and p709["_Primaries"] == 1, "709 decode tagged 1/1")
     pnat = open_clip(SDK_SAMPLE).get_frame(0).props
     check("_Transfer" not in pnat and "_Primaries" not in pnat,
           "native BM spaces stay untagged")
+
+
+def test_lut():
+    """sample.braw embeds a 3D LUT: applied by default, off with lut=False."""
+    kw = dict(gamma="Linear", gamut="Rec.709", scale=4)
+    default = open_clip(SDK_SAMPLE, **kw).get_frame(0)
+    on = open_clip(SDK_SAMPLE, lut=True, **kw).get_frame(0)
+    off = open_clip(SDK_SAMPLE, lut=False, **kw).get_frame(0)
+    check(frame_digest(on) == frame_digest(default), "lut=True is the default")
+    check(frame_digest(off) != frame_digest(default), "lut=False changes output")
+    # the LUT clamps to its output range, linear light without it does not
+    peak = [max(max(row) for row in memoryview(f[0]).tolist()) for f in (default, off)]
+    check(peak[0] <= 1 < peak[1], f"peak with/without LUT: {peak}")
+    # behind the LUT the color space is unknown
+    check("_Transfer" not in default.props and "_Primaries" not in default.props,
+          "no color tags with LUT")
+    check(off.props["_Transfer"] == 8 and off.props["_Primaries"] == 1,
+          "linear/709 tagged without LUT")
+    for value in (True, False):
+        props = open_clip(SDK_SAMPLE, lut=value).get_frame(0).props
+        check("_Transfer" not in props, f"native spaces stay untagged, lut={value}")
+
+
+def test_unusable_library():
+    """A library that cannot be used must not block a later, good one."""
+    import subprocess
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        broken = Path(tmp, "libBlackmagicRawAPI.so")
+        broken.write_text("not a library")
+        # loads, but is not the Blackmagic RAW API
+        foreign = Path(tmp, "foreign.so")
+        foreign.write_bytes(PLUGIN.read_bytes())
+        # plugin folder with a useless library before the good one
+        plugin = Path(tmp, "plugins", PLUGIN.name)
+        (plugin.parent / "blackmagic_linux_deps").mkdir(parents=True)
+        plugin.write_bytes(PLUGIN.read_bytes())
+        (plugin.parent / "blackmagic_linux_deps/libBlackmagicRawAPI.so").write_bytes(PLUGIN.read_bytes())
+        (plugin.parent / "BlackmagicRawAPI").symlink_to(LIBPATH.resolve(), target_is_directory=True)
+        search = (
+            "import vapoursynth as vs\n"
+            f"vs.core.std.LoadPlugin(path={str(plugin)!r})\n"
+            f"vs.core.braw.Source(source={str(SDK_SAMPLE)!r}).get_frame(0)\n"
+            "print('recovered')\n"
+        )
+        snippet = (
+            "import vapoursynth as vs\n"
+            f"vs.core.std.LoadPlugin(path={str(PLUGIN)!r})\n"
+            f"for bad, why in (({tmp!r}, 'cannot be loaded'), ({str(foreign)!r}, 'not a usable')):\n"
+            "    try:\n"
+            f"        vs.core.braw.Source(source={str(SDK_SAMPLE)!r}, libpath=bad)\n"
+            "    except vs.Error as e:\n"
+            "        assert why in str(e), e\n"
+            "    else:\n"
+            "        raise AssertionError(bad)\n"
+            f"vs.core.braw.Source(source={str(SDK_SAMPLE)!r}, libpath={str(LIBPATH)!r}).get_frame(0)\n"
+            "print('recovered')\n"
+        )
+        env = {k: v for k, v in os.environ.items() if k != "BRAW_LIBRARY"}
+        runs = [subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env)
+                for code in (snippet, search)]
+    for name, res in zip(("libpath", "search"), runs):
+        check(res.returncode == 0 and "recovered" in res.stdout,
+              f"unusable library, {name} (stderr: {res.stderr.strip()[-600:]})")
 
 
 def test_plugin_dir_deps_discovery():
@@ -400,8 +465,8 @@ def main():
     tests = []
     if SDK_SAMPLE.exists() and LIBPATH.exists():
         tests += [test_sdk_sample, test_formats, test_scale, test_errors,
-                  test_processing_overrides, test_lens_correction_props,
-                  test_plugin_dir_deps_discovery]
+                  test_processing_overrides, test_lut, test_lens_correction_props,
+                  test_unusable_library, test_plugin_dir_deps_discovery]
         if (REPO / "test/oracle/bin/dump_frame").exists():
             tests += [test_oracle_byte_exact, test_audio]
         else:

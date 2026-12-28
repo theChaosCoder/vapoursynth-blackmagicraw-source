@@ -77,8 +77,6 @@ const Fns = struct {
     memcpy2DAsync: *const fn (*const Memcpy2D, Stream) callconv(.c) CUresult,
     memAllocHost: *const fn (*?*anyopaque, usize) callconv(.c) CUresult,
     memFreeHost: *const fn (*anyopaque) callconv(.c) CUresult,
-    hostRegister: *const fn (*anyopaque, usize, c_uint) callconv(.c) CUresult,
-    hostUnregister: *const fn (*anyopaque) callconv(.c) CUresult,
     streamCreate: *const fn (*Stream, c_uint) callconv(.c) CUresult,
     streamDestroy: *const fn (Stream) callconv(.c) CUresult,
     streamSync: *const fn (Stream) callconv(.c) CUresult,
@@ -101,12 +99,17 @@ fn sym(comptime T: type, h: *anyopaque, name: [:0]const u8) ?T {
 fn load() void {
     const h = if (is_windows) blk: {
         const win = struct {
-            extern "kernel32" fn LoadLibraryA([*:0]const u8) callconv(.winapi) ?*anyopaque;
+            extern "kernel32" fn LoadLibraryExA([*:0]const u8, ?*anyopaque, u32) callconv(.winapi) ?*anyopaque;
+            const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x800;
         };
-        break :blk win.LoadLibraryA(lib_name) orelse return;
+        // Drivers install into System32. The default search would also try
+        // the current directory and PATH.
+        break :blk win.LoadLibraryExA(lib_name, null, win.LOAD_LIBRARY_SEARCH_SYSTEM32) orelse return;
     } else std.c.dlopen(lib_name, .{ .NOW = true, .GLOBAL = false }) orelse return;
 
-    fns = .{
+    // Assigned last: `orelse return` inside `fns = .{...}` would leave a
+    // half-filled table behind.
+    const table: Fns = .{
         .init = sym(@FieldType(Fns, "init"), h, "cuInit") orelse return,
         .deviceGetCount = sym(@FieldType(Fns, "deviceGetCount"), h, "cuDeviceGetCount") orelse return,
         .deviceGet = sym(@FieldType(Fns, "deviceGet"), h, "cuDeviceGet") orelse return,
@@ -121,12 +124,11 @@ fn load() void {
         .memcpy2DAsync = sym(@FieldType(Fns, "memcpy2DAsync"), h, "cuMemcpy2DAsync_v2") orelse return,
         .memAllocHost = sym(@FieldType(Fns, "memAllocHost"), h, "cuMemAllocHost_v2") orelse return,
         .memFreeHost = sym(@FieldType(Fns, "memFreeHost"), h, "cuMemFreeHost") orelse return,
-        .hostRegister = sym(@FieldType(Fns, "hostRegister"), h, "cuMemHostRegister_v2") orelse return,
-        .hostUnregister = sym(@FieldType(Fns, "hostUnregister"), h, "cuMemHostUnregister") orelse return,
         .streamCreate = sym(@FieldType(Fns, "streamCreate"), h, "cuStreamCreate") orelse return,
         .streamDestroy = sym(@FieldType(Fns, "streamDestroy"), h, "cuStreamDestroy_v2") orelse return,
         .streamSync = sym(@FieldType(Fns, "streamSync"), h, "cuStreamSynchronize") orelse return,
     };
+    fns = table;
 }
 
 fn get() ?*const Fns {
@@ -293,32 +295,6 @@ pub const Context = struct {
             }
         }
         if (f.streamSync(stream) != CU_SUCCESS) return error.CopyFailed;
-    }
-
-    /// Page-lock a host region so DtoH into it runs at full (pinned) PCIe rate
-    /// instead of the ~half-rate pageable path. Best-effort; context pushed.
-    pub fn hostRegister(self: *const Context, ptr: *anyopaque, size: usize) Error!void {
-        const f = get() orelse return error.CudaUnavailable;
-        if (f.ctxPushCurrent(self.handle) != CU_SUCCESS) return error.CopyFailed;
-        defer {
-            var popped: CUcontext = null;
-            _ = f.ctxPopCurrent(&popped);
-        }
-        if (f.hostRegister(ptr, size, 0) != CU_SUCCESS) return error.CopyFailed;
-    }
-
-    pub fn hostUnregister(self: *const Context, ptr: *anyopaque) void {
-        const f = get() orelse return;
-        if (f.ctxPushCurrent(self.handle) != CU_SUCCESS) return;
-        defer {
-            var popped: CUcontext = null;
-            _ = f.ctxPopCurrent(&popped);
-        }
-        const rc = f.hostUnregister(ptr);
-        if (rc != CU_SUCCESS) {
-            if (std.c.getenv("BRAW_CUDA_DEBUG") != null)
-                std.debug.print("[braw-cuda] cuMemHostUnregister({*}) rc={d}\n", .{ ptr, rc });
-        }
     }
 
     /// Allocate pinned host memory (much faster device->host transfers).

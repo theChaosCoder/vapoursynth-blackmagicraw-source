@@ -21,12 +21,8 @@ on an RTX 3080 (Ryzen 5 9600X, PCIe gen4 x16), Metal on an Apple M1 Pro
   staging buffer (pooled, since pinned allocation is expensive), then the
   existing plane-copy path writes it into the host frame. Planar formats
   skip the staging buffer entirely (`cuMemcpy2D` straight into the frame
-  planes). Page-locking the frame planes themselves (`BRAW_CUDA_PIN=1`,
-  ~25% faster DtoH) is **off by default**: the registrations pin
-  host-owned memory whose lifetime the plugin doesn't control, and after
-  a close+reopen in the same process `cuCtxCreate` fails with
-  `CUDA_ERROR_ALREADY_MAPPED`. Enable it only when the process opens one
-  clip once (batch transcode).
+  planes). CUDA and OpenCL keep at most 4 frames in flight, 8 for scaled
+  output. More only cost GPU memory.
 - **Metal**: the SDK creates the device (`CreatePipelineDeviceIterator(Metal,
   InteropNone)` → `CreateDevice` → `SetFromDevice`). The decoded image is a
   private (GPU-only) `MTLBuffer`; `src/core/braw/metal.zig` blits it into a
@@ -152,7 +148,8 @@ closed the gap:
    request was ever in flight, so the SDK could never pipeline and extra VS
    threads did nothing. `decodeFrame` is fully thread-safe (per-request
    state, mutexed job submission, pooled staging), so the filter is now
-   `fmParallel`: N VS threads = N SDK jobs in flight.
+   `fmParallel`: N VS threads = N SDK jobs in flight (CUDA/OpenCL: at most
+   4, or 8 for scaled output).
 2. **Deferred plane copy.** The SDK dispatches completion callbacks
    serially; the plugin used to do the GPU readback wait *and* the 68 MB
    plane copy inside `ProcessComplete`, making that the serial bottleneck

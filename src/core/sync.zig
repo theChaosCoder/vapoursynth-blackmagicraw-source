@@ -16,6 +16,7 @@ const win = if (is_windows) struct {
     pub extern "kernel32" fn AcquireSRWLockExclusive(*SRWLOCK) callconv(.winapi) void;
     pub extern "kernel32" fn ReleaseSRWLockExclusive(*SRWLOCK) callconv(.winapi) void;
     pub extern "kernel32" fn SleepConditionVariableSRW(*CONDITION_VARIABLE, *SRWLOCK, u32, u32) callconv(.winapi) i32;
+    pub extern "kernel32" fn WakeConditionVariable(*CONDITION_VARIABLE) callconv(.winapi) void;
     pub extern "kernel32" fn WakeAllConditionVariable(*CONDITION_VARIABLE) callconv(.winapi) void;
 } else struct {};
 
@@ -109,6 +110,61 @@ pub const Event = struct {
         }
     }
 };
+
+/// Counting semaphore: at most `permits` holders at a time.
+pub const Semaphore = struct {
+    mutex: Mutex = .{},
+    cond: Event.Cond = Event.cond_init,
+    permits: usize,
+
+    pub fn acquire(self: *Semaphore) void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        while (self.permits == 0) {
+            if (is_windows) {
+                _ = win.SleepConditionVariableSRW(&self.cond, &self.mutex.impl, 0xFFFFFFFF, 0);
+            } else {
+                _ = std.c.pthread_cond_wait(&self.cond, &self.mutex.impl);
+            }
+        }
+        self.permits -= 1;
+    }
+
+    pub fn release(self: *Semaphore) void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        self.permits += 1;
+        if (is_windows) {
+            win.WakeConditionVariable(&self.cond);
+        } else {
+            _ = std.c.pthread_cond_signal(&self.cond);
+        }
+    }
+};
+
+test "semaphore limits concurrent holders" {
+    const Shared = struct {
+        sem: Semaphore = .{ .permits = 2 },
+        active: std.atomic.Value(usize) = .init(0),
+        peak: std.atomic.Value(usize) = .init(0),
+
+        fn run(self: *@This()) void {
+            for (0..200) |_| {
+                self.sem.acquire();
+                defer self.sem.release();
+                _ = self.peak.fetchMax(self.active.fetchAdd(1, .seq_cst) + 1, .seq_cst);
+                std.Thread.yield() catch {};
+                _ = self.active.fetchSub(1, .seq_cst);
+            }
+        }
+    };
+    var shared: Shared = .{};
+    var threads: [6]std.Thread = undefined;
+    for (&threads) |*t| t.* = try std.Thread.spawn(.{}, Shared.run, .{&shared});
+    for (threads) |t| t.join();
+    try std.testing.expect(shared.peak.raw <= 2);
+    try std.testing.expectEqual(@as(usize, 2), shared.sem.permits);
+}
 
 test "event set before wait" {
     var ev: Event = .{};

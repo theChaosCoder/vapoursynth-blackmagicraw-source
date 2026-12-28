@@ -407,6 +407,7 @@ fn sourceCreate(in_map: ?*const vs.Map, out_map: ?*vs.Map, user_data: ?*anyopaqu
         map_in.get(i64, "colorscience"),
         map_in.get(bool, "highlightrecovery"),
         map_in.get(bool, "gamutcompression"),
+        map_in.get(bool, "lut"),
     ) catch |e| {
         map_out.setError(overrideErrorMsg("braw.Source", e));
         return;
@@ -491,7 +492,7 @@ fn sourceCreate(in_map: ?*const vs.Map, out_map: ?*vs.Map, user_data: ?*anyopaqu
 }
 
 export fn VapourSynthPluginInit2(plugin: *vs.Plugin, vspapi: *const vs.PLUGINAPI) void {
-    // API 4.1 = VapourSynth R66, the declared minimum (pyproject.toml).
+    // API 4.1 = VapourSynth R66. (The wheels need R74+ to be found.)
     const p: ZAPI.Plugin(.v4_1) = .init(plugin, vspapi);
     p.config(
         plugin_id,
@@ -505,7 +506,8 @@ export fn VapourSynthPluginInit2(plugin: *vs.Plugin, vspapi: *const vs.PLUGINAPI
             "kelvin:int:opt;tint:int:opt;exposure:float:opt;iso:int:opt;" ++
             "gamma:data:opt;gamut:data:opt;colorscience:int:opt;" ++
             "highlightrecovery:int:opt;gamutcompression:int:opt;" ++
-            "allmetaprops:int:opt;threads:int:opt;libpath:data:opt;",
+            "allmetaprops:int:opt;threads:int:opt;libpath:data:opt;" ++
+            "lut:int:opt;",
         "clip:vnode;",
         sourceCreate,
     );

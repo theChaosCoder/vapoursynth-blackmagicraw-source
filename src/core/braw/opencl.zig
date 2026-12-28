@@ -116,12 +116,17 @@ fn sym(comptime T: type, h: *anyopaque, name: [:0]const u8) ?T {
 fn load() void {
     const h = if (is_windows) blk: {
         const win = struct {
-            extern "kernel32" fn LoadLibraryA([*:0]const u8) callconv(.winapi) ?*anyopaque;
+            extern "kernel32" fn LoadLibraryExA([*:0]const u8, ?*anyopaque, u32) callconv(.winapi) ?*anyopaque;
+            const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x800;
         };
-        break :blk win.LoadLibraryA(lib_name) orelse return;
+        // Drivers install into System32. The default search would also try
+        // the current directory and PATH.
+        break :blk win.LoadLibraryExA(lib_name, null, win.LOAD_LIBRARY_SEARCH_SYSTEM32) orelse return;
     } else std.c.dlopen(lib_name, .{ .NOW = true, .GLOBAL = false }) orelse return;
 
-    fns = .{
+    // Assigned last: `orelse return` inside `fns = .{...}` would leave a
+    // half-filled table behind.
+    const table: Fns = .{
         .getCommandQueueInfo = sym(@FieldType(Fns, "getCommandQueueInfo"), h, "clGetCommandQueueInfo") orelse return,
         .retainContext = sym(@FieldType(Fns, "retainContext"), h, "clRetainContext") orelse return,
         .releaseContext = sym(@FieldType(Fns, "releaseContext"), h, "clReleaseContext") orelse return,
@@ -135,6 +140,7 @@ fn load() void {
         .enqueueCopyBuffer = sym(@FieldType(Fns, "enqueueCopyBuffer"), h, "clEnqueueCopyBuffer") orelse return,
         .finish = sym(@FieldType(Fns, "finish"), h, "clFinish") orelse return,
     };
+    fns = table;
 }
 
 fn get() ?*const Fns {

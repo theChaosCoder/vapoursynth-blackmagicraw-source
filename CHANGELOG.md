@@ -3,35 +3,34 @@
 ## Unreleased
 
 ### Added
-- Frame props with the lens correction status of the clip:
-  `BRAWLensShadingEnabled`, `BRAWLensDistortionCorrectionEnabled` and
-  `BRAWLensChromaticAberrationCorrectionEnabled`.
+- `lut=False` decodes without the clip's 3D LUT.
+- Frame props `BRAWLensShadingEnabled`, `BRAWLensDistortionCorrectionEnabled`
+  and `BRAWLensChromaticAberrationCorrectionEnabled`.
 
 ### Changed
-- Update Blackmagic RAW SDK headers and bundled runtimes from 6.0 to 6.1,
-  which adds support for clips from the Sony FX6 and Panasonic SHX1. An
-  installed 6.0 runtime still works.
-- macOS release zips now require 14.0, the minimum of the 6.1 runtime. The
-  wheels already did.
-- Update `vapoursynth-zig` to 5.0.0 (`2320cc0`). The plugin still requests
-  API 4.1, so VapourSynth R66 remains the minimum.
-- Use upstream `avisynth-zig` 0.2.0 (`bd44182`) instead of the vendored,
-  patched copy. AviSynth+ headers follow its pin (`cfdaf8e`).
+- Update the Blackmagic RAW SDK and bundled runtimes to 6.1. This adds clips
+  from the Sony FX6 and Panasonic SHX1. A 6.0 runtime still works.
+- Release zips for macOS require 14.0.
+- Wheels require VapourSynth R74+ and Python 3.12+. Release zips work from R66.
+- AviSynth+ 3.7.1 is the minimum. 0.5.0 already failed to load in older versions.
+- `cuda` and `opencl` need less GPU memory with many threads.
+- Update `vapoursynth-zig` to 5.0.0 and `avisynth-zig` to 0.2.0.
+
+### Removed
+- `BRAW_CUDA_PIN`. It could return wrong pictures.
 
 ### Fixed
-- Memory leaks with every decoded frame: about 0.9 KB on Linux and 7 KB on
-  Windows. On Windows, opening a clip with an embedded 3D LUT also leaked the
-  LUT (about 440 KB).
-- Windows: `BRAWSidecarAttached` was always 0 in release builds. The SDK
-  writes booleans as 4 bytes there, the plugin reserved 1, so the call also
-  overwrote neighbouring stack memory.
-- AviSynth+ 3.7.1 (interface V9) is now the documented and checked minimum
-  instead of 3.6. Release 0.5.0 already did not load in 3.6 and 3.7.0, whose
-  C API crashes when a plugin writes frame properties.
-- AviSynth+ 3.7.4 and 3.7.5 could, in rare cases, run a function of another
-  C plugin instead of `BRAWSource`.
-- "failed to open" errors of the VapourSynth plugin are no longer replaced
-  by the unformatted message template when paths are very long.
+- No `_Transfer`/`_Primaries` while a 3D LUT is applied. They were wrong.
+- Closing a clip could hang after a failed GPU decode.
+- Skip unusable or outdated Blackmagic RAW libraries and report the reason.
+- Memory leaks per frame and per opened clip.
+- "Failed to open" errors keep the reason when paths are long.
+- Windows: `BRAWSidecarAttached` was always 0.
+- Windows: find the runtime of Blackmagic RAW Player, Speed Test and SDK.
+- Windows: load GPU driver libraries only from the system folder.
+- AviSynth+: accept umlauts in paths of ANSI scripts.
+- AviSynth+ 3.7.4/3.7.5: calls could reach another C plugin.
+- Add missing license notices for Zig, musl and mingw-w64.
 
 ## 0.5.0 — 2026-10-04
 

@@ -18,6 +18,8 @@ no DaVinci Resolve needed:
 pip install vapoursynth-brawsource
 ```
 
+Wheels need VapourSynth R74+. For R66-R73 use a release zip.
+
 The wheels are baseline x86-64; for the faster `-v3` builds (AVX2/F16C)
 or the AviSynth+ plugin, grab a release zip below.
 
@@ -65,13 +67,15 @@ Parameters (both frameworks):
 | `allmetaprops` | expose every metadata key as `BRAW_<key>` frame prop |
 | `threads` | CPU decode threads (`SetCPUThreads`); 0 = all hardware threads. Lower it to leave cores free for downstream filters — the BRAW decoder otherwise saturates every core |
 | `libpath` | Blackmagic RAW library file or directory |
+| `lut` | apply the 3D LUT of the clip or sidecar (default true) |
 
 Defaults decode "as shot": camera metadata plus an auto-applied
 `<clipname>.sidecar` next to the file (reported via the
-`BRAWSidecarAttached` prop; parameters override both).
+`BRAWSidecarAttached` prop; parameters override both). A 3D LUT is applied
+after `gamma`/`gamut`.
 
 Frame props: `_DurationNum/Den`, `_AbsoluteTime`, `_Matrix`, `_Range` (AviSynth: `_ColorRange`)
-(+`_Transfer`/`_Primaries` when the gamma/gamut has a standard code), plus
+(+`_Transfer`/`_Primaries` for standard gamma/gamut without 3D LUT), plus
 `BRAWTimecode`, `BRAWISO`, `BRAWWhiteBalanceKelvin/Tint`, `BRAWExposure`,
 camera/clip info as `BRAW*`. Inspect everything with
 `braw-probe --frame 0 --list-attrs --all-meta clip.braw` (built by
@@ -85,17 +89,8 @@ The SDK 6 lens-correction status is exposed by default in both frameworks:
 | `BRAWLensDistortionCorrectionEnabled` | Lens distortion correction |
 | `BRAWLensChromaticAberrationCorrectionEnabled` | Chromatic aberration correction |
 
-These values describe the effective clip processing settings, including
-sidecar settings and plugin overrides. They are read once at open and copied
-to every video frame. A prop is omitted if the SDK cannot return a valid
-value; `0` alone does not indicate whether the camera/lens supports the
-correction. No additional image buffers are allocated.
-
-With `allmetaprops=True`, SDK 6 also exposes
-`BRAW_lens_shading_distances_in_millimetres` when available. This is an opaque
-byte array exported as an integer array, not a documented list of distances.
-Its presence alone does not identify a Gen 6 recording. Color science is
-reported by the existing `BRAWColorScienceGen` prop.
+Sidecar settings and parameters are included. A prop is missing if the SDK
+returns no value.
 
 ## Building
 
