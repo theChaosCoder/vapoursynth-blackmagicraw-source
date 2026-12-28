@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+- Frame props with the lens correction status of the clip:
+  `BRAWLensShadingEnabled`, `BRAWLensDistortionCorrectionEnabled` and
+  `BRAWLensChromaticAberrationCorrectionEnabled`.
+
 ### Changed
 - Update Blackmagic RAW SDK headers and bundled runtimes from 6.0 to 6.1,
   which adds support for clips from the Sony FX6 and Panasonic SHX1. An
@@ -14,6 +19,9 @@
   patched copy. AviSynth+ headers follow its pin (`cfdaf8e`).
 
 ### Fixed
+- Memory leaks with every decoded frame: about 0.9 KB on Linux and 7 KB on
+  Windows. On Windows, opening a clip with an embedded 3D LUT also leaked the
+  LUT (about 440 KB).
 - Windows: `BRAWSidecarAttached` was always 0 in release builds. The SDK
   writes booleans as 4 bytes there, the plugin reserved 1, so the call also
   overwrote neighbouring stack memory.

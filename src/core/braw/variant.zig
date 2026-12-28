@@ -13,6 +13,7 @@ const ole = if (is_windows) struct {
     extern "oleaut32" fn VariantClear(*api.Variant) callconv(.c) api.HRESULT;
     extern "oleaut32" fn SafeArrayAccessData(*api.SafeArray, *?*anyopaque) callconv(.c) api.HRESULT;
     extern "oleaut32" fn SafeArrayUnaccessData(*api.SafeArray) callconv(.c) api.HRESULT;
+    extern "oleaut32" fn SafeArrayDestroy(*api.SafeArray) callconv(.c) api.HRESULT;
     extern "oleaut32" fn SafeArrayGetVartype(*api.SafeArray, *u16) callconv(.c) api.HRESULT;
 } else struct {};
 
@@ -27,6 +28,13 @@ pub fn variantInit(lib: *loader.Lib, v: *api.Variant) void {
 /// Frees whatever the SDK allocated into the Variant (strings, arrays).
 pub fn variantClear(lib: *loader.Lib, v: *api.Variant) void {
     if (is_windows) {
+        // The SDK returns arrays as plain VT_SAFEARRAY. VariantClear only
+        // accepts VT_ARRAY | <elem> and would leave them allocated.
+        if (v.vt == api.vt_win.safe_array) {
+            if (v.u.parray) |sa| _ = ole.SafeArrayDestroy(sa);
+            v.* = .empty;
+            return;
+        }
         _ = ole.VariantClear(v);
     } else {
         _ = lib.variantClear(v);

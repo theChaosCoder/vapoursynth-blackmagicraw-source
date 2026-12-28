@@ -1,7 +1,10 @@
 //! Per-platform handling of the SDK's `string` type:
-//!   Linux   const char* (UTF-8)      — out-params are borrowed, copy them
-//!   macOS   CFStringRef              — out-params follow the CF create rule
-//!   Windows BSTR (UTF-16)            — out-params are caller-freed
+//!   Linux   const char* (UTF-8), free()
+//!   macOS   CFStringRef, CFRelease()
+//!   Windows BSTR (UTF-16), SysFreeString()
+//!
+//! The SDK allocates every string it returns through an out-param and the
+//! caller must release it. Strings inside a Variant belong to the Variant.
 //!
 //! `dupe` copies an SDK-returned string into caller-owned UTF-8 and applies
 //! the platform release policy. `make`/`free` build strings we PASS to the
@@ -72,9 +75,8 @@ const ole = if (is_windows) struct {
 } else struct {};
 
 /// Copy an SDK-returned string to caller-owned, NUL-terminated UTF-8.
-/// `take`: whether we own the raw string and must release it (BSTR out-params
-/// and CFStringRef out-params yes; borrowed `const char*` on Linux no;
-/// callback arguments on any platform no).
+/// `take`: whether we own the raw string and must release it (out-params yes,
+/// Variant members and callback arguments no).
 pub fn dupe(gpa: std.mem.Allocator, raw: api.StringRaw, take: bool) ![:0]u8 {
     const r = raw orelse return try gpa.dupeSentinel(u8, "", 0);
     if (is_windows) {
@@ -94,6 +96,7 @@ pub fn dupe(gpa: std.mem.Allocator, raw: api.StringRaw, take: bool) ![:0]u8 {
         const n = std.mem.indexOfScalar(u8, buf, 0) orelse @as(usize, @intCast(max - 1));
         return try gpa.dupeSentinel(u8, buf[0..n], 0);
     } else {
+        defer if (take) std.c.free(@constCast(r));
         return try gpa.dupeSentinel(u8, std.mem.span(r), 0);
     }
 }

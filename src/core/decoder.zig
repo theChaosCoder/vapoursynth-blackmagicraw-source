@@ -28,10 +28,6 @@ const formats = @import("formats.zig");
 const meta = @import("meta.zig");
 const sync = @import("sync.zig");
 
-/// SDK-returned out-param strings: BSTR and CFStringRef are owned by the
-/// caller, Linux `const char*` is borrowed.
-const take_out_strings = api.is_windows or api.is_macos;
-
 pub const Scale = enum(u8) {
     full = 1,
     half = 2,
@@ -542,7 +538,7 @@ fn iterateMetadata(
         }
         // dupe's error set is platform-dependent (UTF-16 decode errors on
         // Windows); only OOM aborts, malformed keys are skipped
-        const key = strings.dupe(gpa, key_raw, false) catch |e| {
+        const key = strings.dupe(gpa, key_raw, true) catch |e| {
             if (e == error.OutOfMemory) return error.OutOfMemory;
             continue;
         };
@@ -635,7 +631,7 @@ fn harvestFrameMeta(req: *Request, frame: *api.IBlackmagicRawFrame) void {
 
     var tc_raw: api.StringRaw = null;
     if (frame.v.getTimecode(frame, &tc_raw) == api.S_OK) {
-        req.timecode = strings.dupe(gpa, tc_raw, take_out_strings) catch null;
+        req.timecode = strings.dupe(gpa, tc_raw, true) catch null;
     }
 
     var it_opt: ?*api.IBlackmagicRawMetadataIterator = null;
@@ -1001,7 +997,7 @@ pub const Decoder = struct {
 
         var camera_raw: api.StringRaw = null;
         if (clip.v.getCameraType(clip, &camera_raw) == api.S_OK) {
-            self.camera_type = strings.dupe(gpa, camera_raw, take_out_strings) catch return error.OutOfMemory;
+            self.camera_type = strings.dupe(gpa, camera_raw, true) catch return error.OutOfMemory;
         }
 
         var sidecar = api.FALSE;

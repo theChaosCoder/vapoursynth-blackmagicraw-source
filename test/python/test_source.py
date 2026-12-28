@@ -8,9 +8,11 @@ Material comes from third_party/ (tools/extract-sdk.sh --samples); tests
 that need missing material are skipped.
 """
 
+import ctypes
 import hashlib
 import os
 import random
+import statistics
 import sys
 from fractions import Fraction
 from pathlib import Path
@@ -353,6 +355,32 @@ def test_opencl_pipeline():
     gpu_pipeline_check("opencl")
 
 
+def test_no_metadata_leak():
+    """Strings and arrays the SDK returns per frame must be freed (glibc only)."""
+    class Mallinfo2(ctypes.Structure):
+        _fields_ = [(n, ctypes.c_size_t) for n in (
+            "arena", "ordblks", "smblks", "hblks", "hblkhd",
+            "usmblks", "fsmblks", "uordblks", "fordblks", "keepcost")]
+
+    mallinfo2 = ctypes.CDLL(None).mallinfo2
+    mallinfo2.restype = Mallinfo2
+
+    clip = open_clip(PORTRAIT, scale=8, allmetaprops=True)
+    clip.std.SetVideoCache(mode=0)  # every request must reach the decoder
+
+    def heap_after(count):
+        for n in range(count):
+            clip.get_frame(n % clip.num_frames).close()
+        return mallinfo2().uordblks
+
+    # A leak grows in every block. Allocator warm-up and frame buffers still in
+    # flight only move single readings, so compare the median of many blocks.
+    heap_after(200)
+    levels = [heap_after(50) for _ in range(16)]
+    growth = statistics.median(b - a for a, b in zip(levels, levels[1:])) / 50
+    check(growth < 400, f"heap grows by {growth:.0f} bytes per frame")
+
+
 def test_errors():
     try:
         core.braw.Source(source="/nonexistent/foo.braw", libpath=str(LIBPATH))
@@ -383,8 +411,8 @@ def main():
         print("SKIP: SDK sample/runtime missing (run tools/extract-sdk.sh)")
         skipped += 1
     if PORTRAIT.exists() and LIBPATH.exists():
-        tests += [test_portrait_ntsc_and_random_access, test_cuda_pipeline,
-                  test_opencl_pipeline]
+        tests += [test_portrait_ntsc_and_random_access, test_no_metadata_leak,
+                  test_cuda_pipeline, test_opencl_pipeline]
     else:
         print("SKIP: Portrait sample missing (run tools/extract-sdk.sh --samples)")
         skipped += 1
