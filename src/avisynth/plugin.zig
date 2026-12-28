@@ -3,7 +3,7 @@
 //! Host binding via avisynth-zig: translated `avisynth_c.h` types and
 //! the Asd-g C++ dynamic loader for the runtime function table — no import
 //! library, everything resolved at plugin init. `getApi` enforces interface
-//! V8 (AviSynth+ 3.6+, frame properties) plus the exact function set below;
+//! V9 (AviSynth+ 3.7.1+) plus the exact function set below;
 //! older hosts get an error string instead of a crash.
 
 const std = @import("std");
@@ -440,8 +440,9 @@ fn createBRAWSource(env: ?*Env, args: Val, user_data: ?*anyopaque) callconv(.c) 
 
 // --- plugin init ---------------------------------------------------------------
 
-// V8 floor (AviSynth+ 3.6+): every call path needs the frame-property API.
-const REQUIRED_INTERFACE_VERSION: c_int = 8;
+// V9 floor (AviSynth+ 3.7.1+). V8 hosts (3.6, 3.7.0) already have frame
+// properties, but the C API calls for them crash inside AviSynth there.
+const REQUIRED_INTERFACE_VERSION: c_int = 9;
 const REQUIRED_BUGFIX_VERSION: c_int = 0;
 
 // Everything called through `api` above. Loading fails if any is missing
@@ -464,11 +465,17 @@ const required_functions = [_][*:0]const u8{
     "avs_set_to_clip",
 };
 
+// AviSynth+ 3.7.4 and 3.7.5 can mix up C functions registered with a null
+// user_data and then run another plugin's function. They compare the bytes of
+// the pointer up to the first zero, so its lowest byte must not be zero: the
+// second byte of a 2-aligned array has an odd address.
+var function_tag: [2]u8 align(2) = @splat(0);
+
 fn pluginInit(env: ?*Env) [*c]const u8 {
     const e = env orelse return "BRAWSource: plugin init requires a script environment";
     api = avs.getApi(e, REQUIRED_INTERFACE_VERSION, REQUIRED_BUGFIX_VERSION, &required_functions) catch
         return avs.getLastError().ptr;
-    _ = api.avs_add_function.?(e, "BRAWSource", params_string, &createBRAWSource, null);
+    _ = api.avs_add_function.?(e, "BRAWSource", params_string, &createBRAWSource, &function_tag[1]);
     return "Blackmagic RAW source";
 }
 

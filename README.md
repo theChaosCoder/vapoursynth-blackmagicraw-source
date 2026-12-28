@@ -5,7 +5,7 @@ written in Zig against the official Blackmagic RAW SDK (CPU + GPU decode).
 Frame-exact random access, audio, frame properties from clip/frame metadata.
 
 - **VapourSynth**: `braw.Source` + `braw.AudioSource` — Linux x64, Windows x64, macOS (x64/arm64)
-- **AviSynth+**: `BRAWSource` (video + audio track) — Windows x64, AviSynth+ 3.6+ (interface V8)
+- **AviSynth+**: `BRAWSource` (video + audio track) — Windows x64, AviSynth+ 3.7.1+ (interface V9)
 
 ![sample.braw decoded in VS View, frame properties from the clip metadata](doc/brawsource.jpg)
 

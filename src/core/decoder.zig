@@ -838,9 +838,9 @@ pub const Decoder = struct {
                         err_detail.* = std.fmt.allocPrint(gpa, "CUDA pipeline requested but unavailable: {s}", .{@errorName(e)}) catch null;
                         return error.GpuUnavailable;
                     };
-                    var supported = false;
+                    var supported = api.FALSE;
                     _ = cfg.v.isPipelineSupported(cfg, .cuda, &supported);
-                    if (!supported) {
+                    if (!api.isTrue(supported)) {
                         err_detail.* = std.fmt.allocPrint(gpa, "the BlackmagicRaw CUDA decoder is not available (libDecoderCUDA missing?)", .{}) catch null;
                         return error.PipelineUnsupported;
                     }
@@ -1004,11 +1004,11 @@ pub const Decoder = struct {
             self.camera_type = strings.dupe(gpa, camera_raw, take_out_strings) catch return error.OutOfMemory;
         }
 
-        var sidecar = false;
+        var sidecar = api.FALSE;
         _ = clip.v.getSidecarFileAttached(clip, &sidecar);
 
         var base_frame: u32 = 0;
-        var drop = false;
+        var drop = api.FALSE;
         if (self.clip_ex) |ex| {
             _ = ex.v.queryTimecodeInfo(ex, &base_frame, &drop);
         }
@@ -1094,9 +1094,9 @@ pub const Decoder = struct {
             .frame_count = count,
             .frame_rate = rate,
             .fps = meta.rationalizeFps(rate, sensor),
-            .sidecar_attached = sidecar,
+            .sidecar_attached = api.isTrue(sidecar),
             .base_frame_index = base_frame,
-            .drop_frame_timecode = drop,
+            .drop_frame_timecode = api.isTrue(drop),
             .audio = audio_info,
             .cicp_transfer = meta.cicpTransferFromGamma(eff_gamma),
             .cicp_primaries = meta.cicpPrimariesFromGamut(eff_gamut),
@@ -1147,9 +1147,9 @@ pub const Decoder = struct {
             err_detail.* = std.fmt.allocPrint(gpa, "OpenCL pipeline requested but the OpenCL runtime (libOpenCL) could not be loaded", .{}) catch null;
             return error.GpuUnavailable;
         }
-        var supported = false;
+        var supported = api.FALSE;
         _ = cfg.v.isPipelineSupported(cfg, .opencl, &supported);
-        if (!supported) {
+        if (!api.isTrue(supported)) {
             err_detail.* = std.fmt.allocPrint(gpa, "the BlackmagicRaw OpenCL decoder is not available (libDecoderOpenCL missing?)", .{}) catch null;
             return error.PipelineUnsupported;
         }
@@ -1687,7 +1687,7 @@ pub const Decoder = struct {
         defer if (owned_ca) api.release(ca);
 
         var count: u32 = 0;
-        var read_only = false;
+        var read_only = api.FALSE;
         if (ca.v.getClipAttributeList(ca, attr, null, &count, &read_only) != api.S_OK) return error.AttrFailed;
         if (count == 0) return try gpa.alloc([:0]u8, 0);
 

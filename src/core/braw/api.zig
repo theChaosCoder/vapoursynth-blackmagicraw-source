@@ -16,6 +16,7 @@
 //!   Variant   own 16-byte struct (Unix) / OLE VARIANT, 24 bytes (Windows)
 //!   REFIID    16-byte struct BY VALUE (Unix) / pointer to GUID (Windows)
 //!   ULONG     c_ulong (Unix) / u32 (Windows)
+//!   BOOL      C++ bool, 1 byte (Unix) / Win32 BOOL, 4 bytes (Windows)
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -46,6 +47,15 @@ pub inline fn succeeded(hr: HRESULT) bool {
 }
 
 pub const ULONG = if (is_windows) u32 else c_ulong;
+
+/// Boolean out-parameter. Never pass a Zig `bool` where the SDK takes one:
+/// on Windows it writes 4 bytes.
+pub const BOOL = if (is_windows) c_int else bool;
+pub const FALSE: BOOL = if (is_windows) 0 else false;
+
+pub inline fn isTrue(b: BOOL) bool {
+    return if (is_windows) b != 0 else b;
+}
 
 /// `string` in the SDK docs: const char* / CFStringRef / BSTR.
 pub const StringRaw = if (is_windows)
@@ -488,7 +498,7 @@ pub const IBlackmagicRawConfiguration = extern struct {
         unknown: UnknownVt(),
         setPipeline: *const fn (*Self, Pipeline, ?*anyopaque, ?*anyopaque) callconv(.c) HRESULT,
         getPipeline: UnusedSlot,
-        isPipelineSupported: *const fn (*Self, Pipeline, *bool) callconv(.c) HRESULT,
+        isPipelineSupported: *const fn (*Self, Pipeline, *BOOL) callconv(.c) HRESULT,
         setCPUThreads: *const fn (*Self, u32) callconv(.c) HRESULT,
         getCPUThreads: *const fn (*Self, *u32) callconv(.c) HRESULT,
         getMaxCPUThreadCount: *const fn (*Self, *u32) callconv(.c) HRESULT,
@@ -519,8 +529,8 @@ pub const IBlackmagicRawClipProcessingAttributes = extern struct {
         getClipAttribute: *const fn (*Self, ClipProcessingAttribute, *Variant) callconv(.c) HRESULT,
         setClipAttribute: *const fn (*Self, ClipProcessingAttribute, *Variant) callconv(.c) HRESULT,
         getClipAttributeRange: UnusedSlot,
-        getClipAttributeList: *const fn (*Self, ClipProcessingAttribute, ?[*]Variant, ?*u32, *bool) callconv(.c) HRESULT,
-        getISOList: *const fn (*Self, ?[*]u32, ?*u32, *bool) callconv(.c) HRESULT,
+        getClipAttributeList: *const fn (*Self, ClipProcessingAttribute, ?[*]Variant, ?*u32, *BOOL) callconv(.c) HRESULT,
+        getISOList: *const fn (*Self, ?[*]u32, ?*u32, *BOOL) callconv(.c) HRESULT,
         getPost3DLUT: UnusedSlot,
     };
 };
@@ -533,8 +543,8 @@ pub const IBlackmagicRawFrameProcessingAttributes = extern struct {
         getFrameAttribute: *const fn (*Self, FrameProcessingAttribute, *Variant) callconv(.c) HRESULT,
         setFrameAttribute: *const fn (*Self, FrameProcessingAttribute, *Variant) callconv(.c) HRESULT,
         getFrameAttributeRange: UnusedSlot,
-        getFrameAttributeList: *const fn (*Self, FrameProcessingAttribute, ?[*]Variant, ?*u32, *bool) callconv(.c) HRESULT,
-        getISOList: *const fn (*Self, ?[*]u32, ?*u32, *bool) callconv(.c) HRESULT,
+        getFrameAttributeList: *const fn (*Self, FrameProcessingAttribute, ?[*]Variant, ?*u32, *BOOL) callconv(.c) HRESULT,
+        getISOList: *const fn (*Self, ?[*]u32, ?*u32, *BOOL) callconv(.c) HRESULT,
     };
 };
 
@@ -631,8 +641,8 @@ pub const IBlackmagicRawClip = extern struct {
         getCameraType: *const fn (*Self, *StringRaw) callconv(.c) HRESULT,
         cloneClipProcessingAttributes: *const fn (*Self, *?*IBlackmagicRawClipProcessingAttributes) callconv(.c) HRESULT,
         getMulticardFileCount: *const fn (*Self, *u32) callconv(.c) HRESULT,
-        isMulticardFilePresent: *const fn (*Self, u32, *bool) callconv(.c) HRESULT,
-        getSidecarFileAttached: *const fn (*Self, *bool) callconv(.c) HRESULT,
+        isMulticardFilePresent: *const fn (*Self, u32, *BOOL) callconv(.c) HRESULT,
+        getSidecarFileAttached: *const fn (*Self, *BOOL) callconv(.c) HRESULT,
         saveSidecarFile: UnusedSlot,
         reloadSidecarFile: UnusedSlot,
         createJobReadFrame: *const fn (*Self, u64, *?*IBlackmagicRawJob) callconv(.c) HRESULT,
@@ -653,7 +663,7 @@ pub const IBlackmagicRawClipEx = extern struct {
         createJobReadFrame: UnusedSlot,
         createJobTrim: UnusedSlot,
         createJobTrimToFile: UnusedSlot,
-        queryTimecodeInfo: *const fn (*Self, *u32, *bool) callconv(.c) HRESULT,
+        queryTimecodeInfo: *const fn (*Self, *u32, *BOOL) callconv(.c) HRESULT,
     };
 };
 

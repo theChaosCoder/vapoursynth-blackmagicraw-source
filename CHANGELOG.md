@@ -14,6 +14,14 @@
   patched copy. AviSynth+ headers follow its pin (`cfdaf8e`).
 
 ### Fixed
+- Windows: `BRAWSidecarAttached` was always 0 in release builds. The SDK
+  writes booleans as 4 bytes there, the plugin reserved 1, so the call also
+  overwrote neighbouring stack memory.
+- AviSynth+ 3.7.1 (interface V9) is now the documented and checked minimum
+  instead of 3.6. Release 0.5.0 already did not load in 3.6 and 3.7.0, whose
+  C API crashes when a plugin writes frame properties.
+- AviSynth+ 3.7.4 and 3.7.5 could, in rare cases, run a function of another
+  C plugin instead of `BRAWSource`.
 - "failed to open" errors of the VapourSynth plugin are no longer replaced
   by the unformatted message template when paths are very long.
 
