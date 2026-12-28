@@ -54,8 +54,9 @@ pipelined, 6 jobs in flight, reused staging buffer):
 | 4.6K (4608×2592, u16) | 80 fps | 202 fps (**2.5×**) | 342 fps (4.3×) |
 | 6K (6048×4032, u16) | 32 fps | 86 fps (**2.7×**) | 155 fps (4.8×) |
 
-**In the plugin, via VapourSynth** (`test/bench/bench_vs.py`, best thread
-count, v0.3.1 release build):
+**In the plugin, via VapourSynth** (best thread count, v0.3.1 release build).
+Not re-measured since `bench_vs.py` decodes every frame. The old script also
+counted cached frames, so these values may be too high:
 
 | clip / resolution | CPU fps | Metal fps | speedup |
 |---|---|---|---|
@@ -64,77 +65,38 @@ count, v0.3.1 release build):
 | 2304×1296 (scale=2) | 269 | 446 | **1.66×** |
 | 6048×4032 (6K, u16) | 33 | 59 | **1.82×** |
 
-At 4.6K both pipelines run near their raw standalone decode rate (Metal at
-97 %, CPU at ~91 %) — the plugin adds almost no overhead anymore (see "How
-the plugin keeps up" below). And the CPU is left nearly idle with Metal: at
-4.6K the CPU pipeline burns ~118 ms of CPU time per frame (~5 cores busy),
-the Metal pipeline ~30 ms — **~4× less CPU work at 2.7× the throughput**,
-so the cores stay free for downstream filters.
-
-Two properties of Apple Silicon make Metal a clear win where CUDA isn't:
-the readback blit stays on-chip (unified memory, no PCIe round-trip), and
-the M1 CPU decode is comparatively slow (~80 fps vs ~110 on the Ryzen).
-Even at half resolution — where CUDA lost to the CPU in the pre-parallel
-measurements — Metal stays well ahead.
+Metal needs about a quarter of the CPU time per frame. Unified memory keeps the
+readback on the chip.
 
 ## Results — CUDA (RTX 3080, discrete, PCIe)
 
 **Raw decode throughput** (standalone `test/bench/braw_bench.cpp`, pipelined,
 reused buffer, pinned readback):
 
-| pipeline | fps |
-|---|---|
-| CPU | ~110 |
-| CUDA | ~550 |
+| clip | CPU | CUDA + readback |
+|---|---|---|
+| 4.6K (4608×2592, u16) | 105 fps | 290 fps (**2.8×**) |
+| 6K (6048×4032, u16) | 50 fps | 153 fps (**3.1×**) |
 
-The GPU decoder itself is roughly **5× faster**.
-
-Raw decode scales with resolution — at 6K (6048×4032) the CPU falls to
-~53 fps while CUDA holds ~207 fps (**3.9×**).
-
-**In the plugin, via VapourSynth** (`test/bench/bench_vs.py`, real multi-threaded
-frameserver use):
+**In the plugin, via VapourSynth** (`test/bench/bench_vs.py`, best thread
+count, 2026-12-28):
 
 | clip / resolution | CPU fps | CUDA fps | speedup |
 |---|---|---|---|
-| 4608×2592 (4.6K, u16) | 107 | 174 | **1.63×** |
-| 2304×1296 (scale=2) | 334 | 362 | **1.09×** |
-| 6048×4032 (6K, u16) | 40 | 39 | 0.97× |
-
-The 6K row is the clearest illustration: the raw GPU decode is 3.9× faster
-there, yet in the plugin the two pipelines are identical (~40 fps). Each 6K
-frame is 146 MB, so allocating the VapourSynth frame and copying the decoded
-pixels into it dwarfs the decode entirely — and that cost is the same
-whether the decode ran on the CPU or GPU. The bigger the frame, the more the
-copy dominates, so the in-plugin GPU advantage *shrinks* as resolution grows
-even though the raw decode advantage grows.
-
-*(These are the post-fix numbers. Before the two plugin-side fixes made
-during the Metal bring-up — the parallel filter mode and the deferred plane
-copy, see below — the same clips measured 74/100 (1.35×) at 4.6K, 242/209
-(0.86×) at half-res and 25.8/26.2 (1.02×) at 6K. The fixes lifted both
-pipelines together — CUDA 1.35×→1.63× at 4.6K, and from a loss to a small
-win at half-res — but the memory-bound 6K case stays at parity. The raw 5×
-standalone decode remains the upper bound.)*
+| 4608×2592 (4.6K, u16) | 105 | 185 | **1.8×** |
+| 2304×1296 (scale=2) | 329 | 392 | **1.2×** |
+| 6048×4032 (6K, u16) | 48 | 91 | **1.9×** |
 
 ## Results — OpenCL (RTX 3080 via NVIDIA's OpenCL ICD)
 
-Measured with the same interleaved in-plugin methodology (4.6K u16 clip,
-6 VS threads, best of 2 rounds; CUDA on the same day/machine for a fair
-in-run baseline):
+Same script and day as the CUDA table:
 
-| pipeline | fps |
-|---|---|
-| CPU | ~107 |
-| OpenCL | ~176 (**1.6×**) |
-| CUDA | ~324 (3.0×) |
+| clip / resolution | CPU fps | OpenCL fps | speedup |
+|---|---|---|---|
+| 4608×2592 (4.6K, u16) | 105 | 173 | **1.6×** |
+| 2304×1296 (scale=2) | 329 | 356 | **1.1×** |
 
-OpenCL is decode-bound, not readback-bound: at `scale=2` it reaches
-~353 fps (only 2× despite 4× fewer pixels), and f16 output (half the
-transfer size) changes nothing (~166 fps) — the `libDecoderOpenCL` kernels
-are simply slower than the CUDA ones. On NVIDIA hardware `cuda` remains the
-right choice; `opencl` is for GPUs that have no native pipeline (AMD,
-Intel), where ~1.6× over CPU comes essentially for free.
+On NVIDIA `cuda` is the better choice. `opencl` is for AMD and Intel GPUs.
 
 ## How the plugin keeps up (two fixes)
 
@@ -159,22 +121,14 @@ closed the gap:
    request; the REQUESTING thread waits for the blit and copies the planes —
    in parallel across VS worker threads.
 
-Remaining ceilings: at 4.6K both pipelines sit near their raw decode rates.
-At 6K the Metal path reaches ~69 % of raw (59 vs 86 fps) — each frame moves
-146 MB through blit, plane copy and VS frame allocation, so memory traffic
-and allocation dominate; the CPU pipeline is already at its raw limit.
-
 ## Takeaway
 
-- **macOS / Apple Silicon**: use `pipeline="metal"` — 1.7–2.7× the source
-  throughput at every resolution tested *and* an almost idle CPU. The CPU
-  pipeline only makes sense if the GPU is busy elsewhere.
-- **Linux/Windows + NVIDIA**: `pipeline="cuda"` is worth it when decoding
-  full-resolution BRAW (~1.6× at 4.6K) **and** whenever you want the CPU
-  cores free for downstream filters. At reduced resolution it is now roughly
-  on par with the CPU (~1.1× at half-res), and at 6K the two are identical —
-  there the per-frame copy, not the decode, is the ceiling.
-- Neither is the default: `cpu` behaves identically everywhere.
+- **macOS / Apple Silicon**: use `pipeline="metal"`. Raw decode is 2.5–2.7×
+  faster and needs about a quarter of the CPU time per frame.
+- **Linux/Windows + NVIDIA**: `pipeline="cuda"` is about 1.8× faster at full
+  resolution. At half resolution it is about 1.2× faster and needs about 40 %
+  less CPU time per frame.
+- `cpu` stays the default. It behaves the same everywhere.
 
 Reproduce:
 
@@ -190,5 +144,6 @@ clang++ -O2 -std=c++14 -fobjc-arc -Ivendor/braw-sdk/Mac test/bench/braw_bench_ma
 BRAW_LIBRARY=$PWD/third_party/braw/runtime/macos-universal ./braw_bench_mac <clip.braw> metal 6 3
 
 # plugin, via VapourSynth (picks the platform's GPU pipeline automatically)
-encode_test/.venv/bin/python test/bench/bench_vs.py <clip.braw>
+zig build --release=fast
+encode_test/.venv/bin/python test/bench/bench_vs.py <clip.braw> [pipeline] [scale]
 ```

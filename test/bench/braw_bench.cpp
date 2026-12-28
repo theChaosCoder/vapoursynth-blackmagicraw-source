@@ -65,6 +65,8 @@ public:
             uint32_t size = 0;
             image->GetResourceSizeBytes(&size);
             image->GetResource(&resource);
+            // both the allocation and the copy need the context on this thread
+            if (s_cuda) cuCtxPushCurrent_v2(s_cudaCtx);
             if (size > s_hostBufSize) {
                 if (s_cuda) {
                     if (s_hostBuf) cuMemFreeHost(s_hostBuf);
@@ -78,9 +80,8 @@ public:
                 s_hostBufSize = size;
             }
             if (s_cuda) {
-                // GPU result: copy device -> host (context current on this thread)
-                cuCtxPushCurrent_v2(s_cudaCtx);
-                cuMemcpyDtoH_v2(s_hostBuf, (CUdeviceptr)resource, size);
+                // GPU result: copy device -> host
+                if (cuMemcpyDtoH_v2(s_hostBuf, (CUdeviceptr)resource, size) != 0) ++s_failed;
                 CUcontext prev;
                 cuCtxPopCurrent_v2(&prev);
             } else {
@@ -207,6 +208,6 @@ int main(int argc, const char** argv) {
     if (s_cudaCtx) cuCtxDestroy_v2(s_cudaCtx);
     factory->Release();
     int failed = s_failed.load();
-    if (failed) { fprintf(stderr, "%d frames failed to decode\n", failed); return 1; }
+    if (failed) { fprintf(stderr, "%d frames failed to decode or copy\n", failed); return 1; }
     return 0;
 }
