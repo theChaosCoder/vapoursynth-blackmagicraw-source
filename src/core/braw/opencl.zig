@@ -6,7 +6,7 @@
 //!
 //! Readback never uses the SDK's own command queue: that queue carries the
 //! decode kernels, and OpenCL in-order queues would serialize our DMA behind
-//! them. Instead the decoder pools separate queues on the same context
+//! them. Instead SharedCodec pools separate queues on the same context
 //! (mirroring the CUDA non-blocking stream pool), so transfers overlap the
 //! SDK's decode of the next frame.
 //!
@@ -193,7 +193,7 @@ pub const Staging = struct {
 
 /// The cl_context/cl_device the SDK's pipeline device runs on, adopted from
 /// the SDK's command queue, plus a private service queue for map/unmap of
-/// staging buffers. Readback queues are pooled by the decoder via
+/// staging buffers. Readback queues are pooled by SharedCodec via
 /// createQueue/destroyQueue.
 pub const Context = struct {
     context: ClContext,

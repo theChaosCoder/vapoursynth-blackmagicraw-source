@@ -9,7 +9,7 @@ Correctness is verified on both: a GPU-decoded frame matches the CPU decode
 to within <0.6 % of the 16-bit range (GPU vs CPU rounding, the same order of
 difference seen between the Linux and Windows CPU builds). CUDA was measured
 on an RTX 3080 (Ryzen 5 9600X, PCIe gen4 x16), Metal on an Apple M1 Pro
-(16-core GPU, macOS 26).
+(16-core GPU, macOS 26) and an Apple M4 (macOS 27).
 
 ## How it works
 
@@ -21,8 +21,7 @@ on an RTX 3080 (Ryzen 5 9600X, PCIe gen4 x16), Metal on an Apple M1 Pro
   staging buffer (pooled, since pinned allocation is expensive), then the
   existing plane-copy path writes it into the host frame. Planar formats
   skip the staging buffer entirely (`cuMemcpy2D` straight into the frame
-  planes). CUDA and OpenCL keep at most 4 frames in flight, 8 for scaled
-  output. More only cost GPU memory.
+  planes).
 - **Metal**: the SDK creates the device (`CreatePipelineDeviceIterator(Metal,
   InteropNone)` → `CreateDevice` → `SetFromDevice`). The decoded image is a
   private (GPU-only) `MTLBuffer`; `src/core/braw/metal.zig` blits it into a
@@ -42,11 +41,16 @@ on an RTX 3080 (Ryzen 5 9600X, PCIe gen4 x16), Metal on an Apple M1 Pro
   the shared plane copy. Transfers run on pooled queues separate from the
   SDK's in-order decode queue, so they overlap the decode of the next
   frame. A direct `clEnqueueReadBufferRect`-into-frame path is attempted
-  once per decoder in case a driver allows host reads on the SDK buffer.
+  once per clip in case a driver allows host reads on the SDK buffer.
 
-## Results — Metal (Apple M1 Pro, unified memory)
+Open clips with the same `pipeline` and `threads` share one SDK codec. On the
+GPU they keep at most 4 frames in flight together, 8 for scaled output. With one
+clip more frames only cost memory. Four interleaved 4.6K clips are about 15 %
+slower with CUDA than with a codec each.
 
-**Raw decode throughput** (standalone `test/bench/braw_bench_mac.mm`,
+## Results — Metal (Apple M1 Pro and M4, unified memory)
+
+**Raw decode throughput** (M1 Pro, standalone `test/bench/braw_bench_mac.mm`,
 pipelined, 6 jobs in flight, reused staging buffer):
 
 | clip | CPU | Metal + readback | Metal, no readback |
@@ -54,9 +58,16 @@ pipelined, 6 jobs in flight, reused staging buffer):
 | 4.6K (4608×2592, u16) | 80 fps | 202 fps (**2.5×**) | 342 fps (4.3×) |
 | 6K (6048×4032, u16) | 32 fps | 86 fps (**2.7×**) | 155 fps (4.8×) |
 
-**In the plugin, via VapourSynth** (best thread count, v0.3.1 release build).
-Not re-measured since `bench_vs.py` decodes every frame. The old script also
-counted cached frames, so these values may be too high:
+**In the plugin, via VapourSynth** (M4, `test/bench/bench_vs.py`, best thread
+count, 2026-12-29):
+
+| clip / resolution | CPU fps | Metal fps | speedup |
+|---|---|---|---|
+| 6048×4032 (6K, u16) | 32 | 67 | **2.1×** |
+| 3024×2016 (scale=2) | 94 | 191 | **2.0×** |
+
+**M1 Pro**, v0.3.1. The old script also counted cached frames, so these values
+may be too high:
 
 | clip / resolution | CPU fps | Metal fps | speedup |
 |---|---|---|---|
@@ -110,8 +121,8 @@ closed the gap:
    request was ever in flight, so the SDK could never pipeline and extra VS
    threads did nothing. `decodeFrame` is fully thread-safe (per-request
    state, mutexed job submission, pooled staging), so the filter is now
-   `fmParallel`: N VS threads = N SDK jobs in flight (CUDA/OpenCL: at most
-   4, or 8 for scaled output).
+   `fmParallel`: N VS threads = N SDK jobs in flight (GPU: at most 4, or 8
+   for scaled output).
 2. **Deferred plane copy.** The SDK dispatches completion callbacks
    serially; the plugin used to do the GPU readback wait *and* the 68 MB
    plane copy inside `ProcessComplete`, making that the serial bottleneck
@@ -123,8 +134,8 @@ closed the gap:
 
 ## Takeaway
 
-- **macOS / Apple Silicon**: use `pipeline="metal"`. Raw decode is 2.5–2.7×
-  faster and needs about a quarter of the CPU time per frame.
+- **macOS / Apple Silicon**: use `pipeline="metal"`. It is about 2× faster and
+  needs about a quarter of the CPU time per frame.
 - **Linux/Windows + NVIDIA**: `pipeline="cuda"` is about 1.8× faster at full
   resolution. At half resolution it is about 1.2× faster and needs about 40 %
   less CPU time per frame.

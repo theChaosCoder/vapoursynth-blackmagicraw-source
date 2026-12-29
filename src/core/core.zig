@@ -12,6 +12,7 @@ pub const metal = @import("braw/metal.zig");
 pub const formats = @import("formats.zig");
 pub const meta = @import("meta.zig");
 pub const decoder = @import("decoder.zig");
+pub const shared_codec = @import("shared_codec.zig");
 pub const sync = @import("sync.zig");
 pub const audio = @import("audio.zig");
 
@@ -28,6 +29,7 @@ test {
     _ = formats;
     _ = meta;
     _ = decoder;
+    _ = shared_codec;
     _ = sync;
     _ = audio;
     _ = cuda;

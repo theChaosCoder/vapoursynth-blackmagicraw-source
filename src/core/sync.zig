@@ -75,123 +75,128 @@ pub const Event = struct {
             }
         }
     }
-
-    pub fn timedWait(self: *Event, timeout_ns: u64) error{Timeout}!void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
-
-        if (is_windows) {
-            var remaining_ms: u64 = timeout_ns / std.time.ns_per_ms;
-            while (!self.flag) {
-                if (remaining_ms == 0) return error.Timeout;
-                const chunk: u32 = @intCast(@min(remaining_ms, 0xFFFF_FFF0));
-                if (win.SleepConditionVariableSRW(&self.cond, &self.mutex.impl, chunk, 0) == 0) {
-                    // WAIT timed out (or failed) — treat as elapsed chunk
-                    remaining_ms -= chunk;
-                } // else: woken, loop re-checks flag
-            }
-            return;
-        }
-
-        var now: std.c.timespec = undefined;
-        _ = std.c.clock_gettime(.REALTIME, &now);
-        const deadline_ns = @as(u64, @intCast(now.sec)) * std.time.ns_per_s +
-            @as(u64, @intCast(now.nsec)) + timeout_ns;
-        var abs: std.c.timespec = .{
-            .sec = @intCast(deadline_ns / std.time.ns_per_s),
-            .nsec = @intCast(deadline_ns % std.time.ns_per_s),
-        };
-        while (!self.flag) {
-            const rc = std.c.pthread_cond_timedwait(&self.cond, &self.mutex.impl, &abs);
-            if (rc == .TIMEDOUT) {
-                if (self.flag) return;
-                return error.Timeout;
-            }
-        }
-    }
 };
 
-/// Counting semaphore: at most `permits` holders at a time.
+/// Counting semaphore. `acquire(n)` takes all `n` permits at once. Waiters are
+/// served in order, so small requests cannot hold up a large one forever.
 pub const Semaphore = struct {
     mutex: Mutex = .{},
     cond: Event.Cond = Event.cond_init,
     permits: usize,
+    next_ticket: usize = 0,
+    serving: usize = 0,
 
-    pub fn acquire(self: *Semaphore) void {
+    pub fn acquire(self: *Semaphore, n: usize) void {
+        if (n == 0) return;
         self.mutex.lock();
         defer self.mutex.unlock();
-        while (self.permits == 0) {
+        const ticket = self.next_ticket;
+        self.next_ticket +%= 1;
+        while (ticket != self.serving or self.permits < n) {
             if (is_windows) {
                 _ = win.SleepConditionVariableSRW(&self.cond, &self.mutex.impl, 0xFFFFFFFF, 0);
             } else {
                 _ = std.c.pthread_cond_wait(&self.cond, &self.mutex.impl);
             }
         }
-        self.permits -= 1;
+        self.permits -= n;
+        self.serving +%= 1;
+        if (self.permits > 0) self.wakeAll();
     }
 
-    pub fn release(self: *Semaphore) void {
+    pub fn release(self: *Semaphore, n: usize) void {
+        if (n == 0) return;
         self.mutex.lock();
         defer self.mutex.unlock();
-        self.permits += 1;
+        self.permits += n;
+        self.wakeAll();
+    }
+
+    /// All, because only one of the waiters is next.
+    fn wakeAll(self: *Semaphore) void {
         if (is_windows) {
-            win.WakeConditionVariable(&self.cond);
+            win.WakeAllConditionVariable(&self.cond);
         } else {
-            _ = std.c.pthread_cond_signal(&self.cond);
+            _ = std.c.pthread_cond_broadcast(&self.cond);
         }
     }
 };
 
-test "semaphore limits concurrent holders" {
+test "semaphore never hands out more permits than it has" {
     const Shared = struct {
-        sem: Semaphore = .{ .permits = 2 },
+        sem: Semaphore = .{ .permits = 3 },
         active: std.atomic.Value(usize) = .init(0),
         peak: std.atomic.Value(usize) = .init(0),
 
-        fn run(self: *@This()) void {
+        fn run(self: *@This(), n: usize) void {
             for (0..200) |_| {
-                self.sem.acquire();
-                defer self.sem.release();
-                _ = self.peak.fetchMax(self.active.fetchAdd(1, .seq_cst) + 1, .seq_cst);
+                self.sem.acquire(n);
+                defer self.sem.release(n);
+                _ = self.peak.fetchMax(self.active.fetchAdd(n, .seq_cst) + n, .seq_cst);
                 std.Thread.yield() catch {};
-                _ = self.active.fetchSub(1, .seq_cst);
+                _ = self.active.fetchSub(n, .seq_cst);
             }
         }
     };
     var shared: Shared = .{};
     var threads: [6]std.Thread = undefined;
-    for (&threads) |*t| t.* = try std.Thread.spawn(.{}, Shared.run, .{&shared});
+    for (&threads, 0..) |*t, i| t.* = try std.Thread.spawn(.{}, Shared.run, .{ &shared, 1 + i % 2 });
     for (threads) |t| t.join();
-    try std.testing.expect(shared.peak.raw <= 2);
-    try std.testing.expectEqual(@as(usize, 2), shared.sem.permits);
+    try std.testing.expect(shared.peak.raw <= 3);
+    try std.testing.expectEqual(@as(usize, 3), shared.sem.permits);
+}
+
+test "semaphore serves waiters in order" {
+    const Shared = struct {
+        sem: Semaphore = .{ .permits = 1 },
+        order: [2]usize = undefined,
+        served: usize = 0,
+
+        fn run(self: *@This(), n: usize) void {
+            self.sem.acquire(n);
+            self.order[self.served] = n;
+            self.served += 1;
+            self.sem.release(n);
+        }
+
+        fn waitForTickets(self: *@This(), n: usize) void {
+            while (true) {
+                self.sem.mutex.lock();
+                defer self.sem.mutex.unlock();
+                if (self.sem.next_ticket == n) return;
+                std.Thread.yield() catch {};
+            }
+        }
+    };
+    var shared: Shared = .{};
+    const large = try std.Thread.spawn(.{}, Shared.run, .{ &shared, 2 });
+    shared.waitForTickets(1);
+    const small = try std.Thread.spawn(.{}, Shared.run, .{ &shared, 1 });
+    shared.waitForTickets(2);
+    // one permit is free, but the large request came first
+    shared.sem.release(1);
+    large.join();
+    small.join();
+    try std.testing.expectEqual([2]usize{ 2, 1 }, shared.order);
 }
 
 test "event set before wait" {
     var ev: Event = .{};
     ev.set();
     ev.wait(); // must not block
-    try ev.timedWait(1); // already set
-}
-
-test "event timedWait times out" {
-    var ev: Event = .{};
-    try std.testing.expectError(error.Timeout, ev.timedWait(10 * std.time.ns_per_ms));
 }
 
 test "event cross-thread signaling" {
     var ev: Event = .{};
     const t = try std.Thread.spawn(.{}, struct {
         fn run(e: *Event) void {
-            // brief portable delay so the waiter is very likely parked
-            // before the set — an Event that is never signaled is the one
-            // sleep primitive this module already has on every platform
-            var pause: Event = .{};
-            pause.timedWait(5 * std.time.ns_per_ms) catch {};
+            // give the waiter time to park before the set
+            for (0..1000) |_| std.Thread.yield() catch {};
             e.set();
         }
     }.run, .{&ev});
     defer t.join();
-    try ev.timedWait(5 * std.time.ns_per_s);
+    ev.wait();
 }
 
 test "mutex basic" {

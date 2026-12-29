@@ -138,7 +138,7 @@ fn runBench(gpa: std.mem.Allocator, w: *std.Io.Writer, dec: *core.Decoder, a: Ar
     try w.print("\nbench [{t}]: {d} frames in {d:.3}s = {d:.2} fps ({d}x{d}, {t})\n", .{
         a.pipeline, done, sec, @as(f64, @floatFromInt(done)) / sec, width, height, a.depth,
     });
-    if (dec.cuda_ctx) |*ctx| try w.print("  GPU: {s}\n", .{ctx.name()});
+    if (dec.codec.cuda_ctx) |*ctx| try w.print("  GPU: {s}\n", .{ctx.name()});
 }
 
 pub fn main(init: std.process.Init) !void {

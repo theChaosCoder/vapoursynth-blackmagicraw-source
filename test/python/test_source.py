@@ -334,6 +334,31 @@ def test_sidecar_errors():
     core.remove_log_handler(handler)
 
 
+def shared_codec_check(pipeline):
+    """Open clips share one decoder. Closing one must not disturb the others."""
+    def threads():
+        tasks = Path("/proc/self/task")
+        return len(list(tasks.iterdir())) if tasks.exists() else 0
+
+    variants = [dict(scale=2), dict(scale=8), dict(scale=8, gamma="Linear"), dict(scale=8, exposure=1.0)]
+    expected = [frame_digest(open_clip(SDK_SAMPLE, pipeline=pipeline, **v).get_frame(0)) for v in variants]
+    check(len(set(expected)) == len(variants), f"{pipeline}: variants differ")
+
+    clips = [open_clip(SDK_SAMPLE, pipeline=pipeline, scale=8)]
+    clips[0].get_frame(0).close()
+    before = threads()
+    clips += [open_clip(SDK_SAMPLE, pipeline=pipeline, **v) for v in variants * 5]
+    check(threads() - before < 5, f"{pipeline}: {threads() - before} new threads for {len(clips) - 1} clips")
+    pending = [clip.get_frame_async(0) for clip in clips[1:]]
+    del clips
+    for i, frame in enumerate(pending):
+        check(frame_digest(frame.result()) == expected[i % len(variants)], f"{pipeline}: shared decoder, clip {i}")
+
+
+def test_shared_codec():
+    shared_codec_check("cpu")
+
+
 def test_unusable_library():
     """A library that cannot be used must not block a later, good one."""
     import subprocess
@@ -443,6 +468,7 @@ def gpu_pipeline_check(pipeline):
     # determinism on the GPU path too
     check(frame_digest(gpu.get_frame(0)) == frame_digest(gpu.get_frame(0)),
           f"{pipeline} determinism")
+    shared_codec_check(pipeline)
 
 
 def test_cuda_pipeline():
@@ -499,7 +525,7 @@ def main():
     if SDK_SAMPLE.exists() and LIBPATH.exists():
         tests += [test_sdk_sample, test_formats, test_scale, test_errors,
                   test_processing_overrides, test_lut, test_lens_correction_props,
-                  test_sidecar_errors, test_unusable_library, test_plugin_dir_deps_discovery]
+                  test_sidecar_errors, test_shared_codec, test_unusable_library, test_plugin_dir_deps_discovery]
         if (REPO / "test/oracle/bin/dump_frame").exists():
             tests += [test_oracle_byte_exact, test_audio]
         else:

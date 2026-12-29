@@ -5,7 +5,7 @@
 //!
 //! The SDK's Metal pipeline produces the decoded frame as a PRIVATE MTLBuffer
 //! (GPU-only). To read it on the CPU we blit it into a managed staging buffer
-//! (pooled by the decoder — a 4.6K frame is 68 MB, allocating one per frame
+//! (pooled by SharedCodec — a 4.6K frame is 68 MB, allocating one per frame
 //! is expensive) and read its contents pointer directly — mirroring the
 //! ProcessClipMetal SDK sample. The blit is committed on the SDK callback
 //! thread (beginBlit) but awaited on the requesting thread (finishBlit), so

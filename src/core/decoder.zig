@@ -1,8 +1,8 @@
 //! Synchronous bridge over the SDK's asynchronous job model.
 //!
-//! Per opened clip: one codec, one clip, one callback object. Each frame
-//! request submits a read job carrying a `Request` as user data; the SDK
-//! calls back on its own worker threads:
+//! Clips share one codec (see shared_codec.zig). Each frame request submits
+//! a read job carrying a `Request` as user data; the SDK calls back on its
+//! own worker threads:
 //!   ReadComplete    -> retain the frame (metadata is harvested later), set
 //!                      format/scale, chain the decode+process job (same
 //!                      user data)
@@ -26,6 +26,7 @@ const metal = @import("braw/metal.zig");
 const opencl = @import("braw/opencl.zig");
 const formats = @import("formats.zig");
 const meta = @import("meta.zig");
+const shared_codec = @import("shared_codec.zig");
 const sync = @import("sync.zig");
 
 pub const Scale = enum(u8) {
@@ -132,20 +133,7 @@ pub fn clipOverridesFromParams(
     return o;
 }
 
-pub const Pipeline = enum {
-    cpu,
-    cuda, // NVIDIA (Linux/Windows)
-    metal, // Apple GPU (macOS)
-    opencl, // any OpenCL GPU (AMD/Intel/NVIDIA)
-
-    pub fn parse(s: []const u8) ?Pipeline {
-        if (std.ascii.eqlIgnoreCase(s, "cpu")) return .cpu;
-        if (std.ascii.eqlIgnoreCase(s, "cuda")) return .cuda;
-        if (std.ascii.eqlIgnoreCase(s, "metal")) return .metal;
-        if (std.ascii.eqlIgnoreCase(s, "opencl")) return .opencl;
-        return null;
-    }
-};
+pub const Pipeline = shared_codec.Pipeline;
 
 pub const OpenOptions = struct {
     libpath: ?[]const u8 = null,
@@ -345,7 +333,13 @@ fn reqFromJob(job: *api.IBlackmagicRawJob) ?*Request {
 
 fn failAndSignal(req: *Request, hr: api.HRESULT, stage: []const u8) void {
     req.fail(hr, stage);
+    releaseFrameAttrs(req);
     req.event.set();
+}
+
+fn releaseFrameAttrs(req: *Request) void {
+    if (req.frame_attrs) |fa| api.release(fa);
+    req.frame_attrs = null;
 }
 
 fn cbReadComplete(_: *anyopaque, job: *api.IBlackmagicRawJob, hr: api.HRESULT, frame_opt: ?*api.IBlackmagicRawFrame) callconv(.c) void {
@@ -413,16 +407,13 @@ fn cbProcessComplete(_: *anyopaque, job: *api.IBlackmagicRawJob, hr: api.HRESULT
         return;
     };
     defer {
-        if (req.frame_attrs) |fa| {
-            api.release(fa);
-            req.frame_attrs = null;
-        }
+        releaseFrameAttrs(req);
         api.release(job);
         req.event.set();
     }
 
     if (hr != api.S_OK) {
-        req.decoder.decode_failed.store(true, .monotonic);
+        req.decoder.codec.failed.store(true, .monotonic);
         req.fail(hr, "decode/process");
         return;
     }
@@ -460,7 +451,7 @@ fn cbProcessComplete(_: *anyopaque, job: *api.IBlackmagicRawJob, hr: api.HRESULT
     // and let the requester thread do the readback + copy in finishRequest.
     // Metal only enqueues its blit here (cheap) and waits later.
     req.pending.size = size_bytes;
-    if (req.decoder.cuda_ctx != null) {
+    if (req.decoder.codec.cuda_ctx != null) {
         // Retain the image to keep the device buffer alive and park its
         // pointer; finishRequest either DtoHs the planar planes straight
         // into the frame (direct-eligible formats) or stages through a
@@ -468,15 +459,15 @@ fn cbProcessComplete(_: *anyopaque, job: *api.IBlackmagicRawJob, hr: api.HRESULT
         api.addRef(image);
         req.pending.image = image;
         req.pending.cuda_dev = @intFromPtr(resource.?);
-    } else if (req.decoder.ocl_ctx != null) {
+    } else if (req.decoder.codec.ocl_ctx != null) {
         // Same deal as CUDA: the resource is a cl_mem owned by the image;
         // retain the image and let finishRequest do the readback off the
         // serial callback thread.
         api.addRef(image);
         req.pending.image = image;
         req.pending.ocl_mem = resource.?;
-    } else if (req.decoder.metal_queue) |queue| {
-        const stg = req.decoder.acquireMetalStaging(size_bytes) catch {
+    } else if (req.decoder.codec.metal_queue) |queue| {
+        const stg = req.decoder.codec.acquireMetalStaging(size_bytes) catch {
             req.oom = true;
             return;
         };
@@ -724,56 +715,31 @@ fn buildFrameAttrs(d: *Decoder, frame: *api.IBlackmagicRawFrame) !*api.IBlackmag
 // Decoder
 // ---------------------------------------------------------------------------
 
+const SharedCodec = shared_codec.SharedCodec;
+
 pub const Decoder = struct {
     gpa: std.mem.Allocator,
     lib: *loader.Lib,
-    factory: *api.IBlackmagicRawFactory,
-    codec: *api.IBlackmagicRaw,
+    codec: *SharedCodec,
     clip: *api.IBlackmagicRawClip,
     clip_ex: ?*api.IBlackmagicRawClipEx,
     audio_if: ?*api.IBlackmagicRawClipAudio,
     clip_attrs: ?*api.IBlackmagicRawClipProcessingAttributes,
-    submit_mutex: sync.Mutex = .{},
     audio_mutex: sync.Mutex = .{},
 
-    // GPU pipeline state. CUDA: context + a pool of pinned host staging
-    // buffers for the device->host readback (pinned alloc per frame is slow).
-    // Metal: the SDK pipeline device, whose MTLCommandQueue drives the blit
-    // readback into a pool of managed staging MTLBuffers (a full-res frame
-    // is tens of MB; allocating one per frame is slow).
-    // OpenCL: the SDK pipeline device's cl_context, plus pools of readback
-    // queues (transfers must not ride the SDK's in-order decode queue) and
-    // pinned staging buffers.
     pipeline: Pipeline,
-    cuda_ctx: ?cuda.Context = null,
-    metal_device: ?*api.IBlackmagicRawPipelineDevice = null,
-    metal_queue: ?*anyopaque = null,
-    ocl_ctx: ?opencl.Context = null,
-    ocl_device: ?*api.IBlackmagicRawPipelineDevice = null,
-    ocl_pool: std.ArrayList(opencl.Staging) = .empty,
-    ocl_queue_pool: std.ArrayList(opencl.Queue) = .empty,
     ocl_direct: bool = true,
     // The SDK's output buffer usually forbids host reads (see opencl.zig).
     // That rejection (CL_INVALID_OPERATION) is deterministic per buffer
     // flags, so it permanently disables the direct path; transient copy
     // failures fall back for the frame and retry, like the CUDA path.
     ocl_direct_broken: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
-    pinned_pool: std.ArrayList([]u8) = .empty,
-    metal_pool: std.ArrayList(metal.Staging) = .empty,
-    pinned_mutex: sync.Mutex = .{},
     // CUDA-direct: DtoH straight into the VS frame planes, bypassing the
     // pinned staging buffer + CPU plane copy. Toggled by env for A/B.
     cuda_direct: bool = true,
     // Async-stream spike: issue the direct DtoH on a pooled non-blocking stream
     // (instead of the default stream) so it overlaps the SDK's next decode.
     cuda_stream: bool = true,
-    stream_pool: std.ArrayList(cuda.Stream) = .empty,
-    // Caps the decoded images held in GPU memory (set in open()). The host may
-    // call from every hardware thread, and more frames in flight than this
-    // only cost memory.
-    gpu_slots: sync.Semaphore,
-    // A decode job failed. FlushJobs may then wait forever, see close().
-    decode_failed: std.atomic.Value(bool) = .init(false),
     // direct-vs-fallback copy counters, shared by the CUDA and OpenCL paths
     // (pipelines are mutually exclusive per decoder)
     gpu_fast: std.atomic.Value(usize) = std.atomic.Value(usize).init(0),
@@ -821,15 +787,12 @@ pub const Decoder = struct {
         self.* = .{
             .gpa = gpa,
             .lib = lib,
-            .factory = undefined,
             .codec = undefined,
             .clip = undefined,
             .clip_ex = null,
             .audio_if = null,
             .clip_attrs = null,
             .pipeline = opts.pipeline,
-            // Scaled images are smaller, and their speed drops with only 4.
-            .gpu_slots = .{ .permits = if (opts.scale == .full) 4 else 8 },
             .cuda_direct = envFlag("BRAW_CUDA_DIRECT", true),
             .cuda_stream = envFlag("BRAW_CUDA_STREAM", true),
             .ocl_direct = envFlag("BRAW_OCL_DIRECT", true),
@@ -846,65 +809,8 @@ pub const Decoder = struct {
             .clip_props_all = .{},
         };
 
-        self.factory = lib.createFactory() orelse return error.FactoryFailed;
-        errdefer api.release(self.factory);
-
-        self.codec = try self.factory.createCodec();
-        errdefer {
-            self.codec.flushJobs();
-            api.release(self.codec);
-        }
-        errdefer if (self.cuda_ctx) |*ctx| ctx.destroy();
-        errdefer if (self.metal_device) |d| api.release(d);
-        errdefer if (self.ocl_ctx) |*ctx| ctx.destroy();
-        errdefer if (self.ocl_device) |d| api.release(d);
-
-        // configuration is read at the first OpenClip, so pipeline + threads
-        // must be set beforehand
-        if (opts.threads > 0 or opts.pipeline != .cpu) {
-            const cfg = api.queryInterface(self.codec, api.IBlackmagicRawConfiguration, &api.iid_configuration) orelse {
-                if (opts.pipeline != .cpu) return error.PipelineUnsupported;
-                return error.FactoryFailed;
-            };
-            defer api.release(cfg);
-
-            if (opts.threads > 0 and cfg.v.setCPUThreads(cfg, opts.threads) != api.S_OK) {
-                err_detail.* = std.fmt.allocPrint(gpa, "the SDK rejected threads={d} (SetCPUThreads failed)", .{opts.threads}) catch null;
-                return error.CodecFailed;
-            }
-
-            switch (opts.pipeline) {
-                .cpu => {},
-                .cuda => {
-                    self.cuda_ctx = cuda.Context.create() catch |e| {
-                        err_detail.* = std.fmt.allocPrint(gpa, "CUDA pipeline requested but unavailable: {s}", .{@errorName(e)}) catch null;
-                        return error.GpuUnavailable;
-                    };
-                    var supported = api.FALSE;
-                    _ = cfg.v.isPipelineSupported(cfg, .cuda, &supported);
-                    if (!api.isTrue(supported)) {
-                        err_detail.* = std.fmt.allocPrint(gpa, "the BlackmagicRaw CUDA decoder is not available (libDecoderCUDA missing?)", .{}) catch null;
-                        return error.PipelineUnsupported;
-                    }
-                    if (cfg.v.setPipeline(cfg, .cuda, self.cuda_ctx.?.handle, null) != api.S_OK) {
-                        return error.PipelineUnsupported;
-                    }
-                },
-                .metal => {
-                    try self.setupMetal(cfg, err_detail);
-                },
-                .opencl => {
-                    try self.setupOpenCl(cfg, err_detail);
-                },
-            }
-        }
-
-        // without the callback every submitted job would complete into the
-        // void and each decodeFrame would hang; refuse to open instead
-        if (self.codec.setCallback(@ptrCast(&callback_shell)) != api.S_OK) {
-            err_detail.* = std.fmt.allocPrint(gpa, "the SDK rejected the completion callback (SetCallback failed)", .{}) catch null;
-            return error.CodecFailed;
-        }
+        self.codec = try SharedCodec.acquire(lib, opts.pipeline, opts.threads, &callback_shell, gpa, err_detail);
+        errdefer self.codec.release();
 
         var path_s = strings.make(gpa, path) catch |e| {
             if (e == error.OutOfMemory) return error.OutOfMemory;
@@ -1191,195 +1097,6 @@ pub const Decoder = struct {
         };
     }
 
-    // --- Metal pipeline setup (macOS) ---
-
-    fn setupMetal(self: *Decoder, cfg: *api.IBlackmagicRawConfiguration, err_detail: *?[]u8) OpenError!void {
-        const gpa = self.gpa;
-        if (!metal.available()) {
-            err_detail.* = std.fmt.allocPrint(gpa, "Metal pipeline requested but the Objective-C/Metal runtime could not be loaded", .{}) catch null;
-            return error.GpuUnavailable; // GPU runtime not loadable
-        }
-        // the SDK creates the Metal device for us (no manual MTLDevice)
-        var iter_opt: ?*api.IBlackmagicRawPipelineDeviceIterator = null;
-        if (self.factory.v.createPipelineDeviceIterator(self.factory, .metal, .none, &iter_opt) != api.S_OK or iter_opt == null) {
-            err_detail.* = std.fmt.allocPrint(gpa, "the BlackmagicRaw Metal decoder is not available on this system", .{}) catch null;
-            return error.PipelineUnsupported;
-        }
-        const iter = iter_opt.?;
-        defer api.release(iter);
-
-        var dev_opt: ?*api.IBlackmagicRawPipelineDevice = null;
-        if (iter.v.createDevice(iter, &dev_opt) != api.S_OK or dev_opt == null) {
-            return error.PipelineUnsupported;
-        }
-        self.metal_device = dev_opt.?;
-
-        if (cfg.v.setFromDevice(cfg, self.metal_device.?) != api.S_OK) {
-            return error.PipelineUnsupported;
-        }
-        // cache the native MTLCommandQueue for the readback path
-        var pl: api.Pipeline = .metal;
-        var ctx_out: ?*anyopaque = null;
-        var queue_out: ?*anyopaque = null;
-        if (self.metal_device.?.v.getPipeline(self.metal_device.?, &pl, &ctx_out, &queue_out) != api.S_OK or queue_out == null) {
-            return error.PipelineUnsupported;
-        }
-        self.metal_queue = queue_out;
-    }
-
-    // --- OpenCL pipeline setup ---
-
-    fn setupOpenCl(self: *Decoder, cfg: *api.IBlackmagicRawConfiguration, err_detail: *?[]u8) OpenError!void {
-        const gpa = self.gpa;
-        if (!opencl.available()) {
-            err_detail.* = std.fmt.allocPrint(gpa, "OpenCL pipeline requested but the OpenCL runtime (libOpenCL) could not be loaded", .{}) catch null;
-            return error.GpuUnavailable;
-        }
-        var supported = api.FALSE;
-        _ = cfg.v.isPipelineSupported(cfg, .opencl, &supported);
-        if (!api.isTrue(supported)) {
-            err_detail.* = std.fmt.allocPrint(gpa, "the BlackmagicRaw OpenCL decoder is not available (libDecoderOpenCL missing?)", .{}) catch null;
-            return error.PipelineUnsupported;
-        }
-        // let the SDK pick the device and create the cl_context/cl_command_queue
-        var iter_opt: ?*api.IBlackmagicRawPipelineDeviceIterator = null;
-        if (self.factory.v.createPipelineDeviceIterator(self.factory, .opencl, .none, &iter_opt) != api.S_OK or iter_opt == null) {
-            err_detail.* = std.fmt.allocPrint(gpa, "no OpenCL device available to the BlackmagicRaw SDK", .{}) catch null;
-            return error.PipelineUnsupported;
-        }
-        const iter = iter_opt.?;
-        defer api.release(iter);
-
-        var dev_opt: ?*api.IBlackmagicRawPipelineDevice = null;
-        if (iter.v.createDevice(iter, &dev_opt) != api.S_OK or dev_opt == null) {
-            err_detail.* = std.fmt.allocPrint(gpa, "no OpenCL device available to the BlackmagicRaw SDK", .{}) catch null;
-            return error.PipelineUnsupported;
-        }
-        self.ocl_device = dev_opt.?;
-
-        if (cfg.v.setFromDevice(cfg, self.ocl_device.?) != api.S_OK) {
-            return error.PipelineUnsupported;
-        }
-        // adopt the context/device behind the SDK's queue for our readback queues
-        var pl: api.Pipeline = .opencl;
-        var ctx_out: ?*anyopaque = null;
-        var queue_out: ?*anyopaque = null;
-        if (self.ocl_device.?.v.getPipeline(self.ocl_device.?, &pl, &ctx_out, &queue_out) != api.S_OK or queue_out == null) {
-            return error.PipelineUnsupported;
-        }
-        self.ocl_ctx = opencl.Context.fromSdkQueue(queue_out.?) catch |e| {
-            err_detail.* = std.fmt.allocPrint(gpa, "OpenCL readback setup failed: {s}", .{@errorName(e)}) catch null;
-            return error.GpuUnavailable;
-        };
-    }
-
-    // --- staging pools (GPU readback) ---
-    // CUDA pools pinned host buffers (faster DtoH, pinned alloc is slow);
-    // Metal pools managed MTLBuffers (blit destination, read in place).
-
-    fn allocStaging(self: *Decoder, size: usize) ![]u8 {
-        if (self.cuda_ctx) |*ctx| return ctx.allocPinned(size) catch error.OutOfMemory;
-        return self.gpa.alloc(u8, size);
-    }
-
-    fn freeStaging(self: *Decoder, buf: []u8) void {
-        if (self.cuda_ctx) |*ctx| ctx.freePinned(buf) else self.gpa.free(buf);
-    }
-
-    fn acquirePinned(self: *Decoder, size: u32) ![]u8 {
-        self.pinned_mutex.lock();
-        defer self.pinned_mutex.unlock();
-        while (self.pinned_pool.pop()) |buf| {
-            if (buf.len >= size) return buf;
-            self.freeStaging(buf); // stale (smaller) buffer; drop it
-        }
-        return self.allocStaging(size);
-    }
-
-    fn releasePinned(self: *Decoder, buf: []u8) void {
-        self.pinned_mutex.lock();
-        defer self.pinned_mutex.unlock();
-        self.pinned_pool.append(self.gpa, buf) catch {
-            self.freeStaging(buf);
-        };
-    }
-
-    /// Borrow a non-blocking stream from the pool (creating one on demand).
-    /// Returns null if CUDA is absent or stream creation fails, in which case
-    /// the caller uses the default-stream path. Grows to one live stream per
-    /// concurrent DtoH, limited by gpu_slots.
-    fn acquireStream(self: *Decoder) ?cuda.Stream {
-        const ctx = if (self.cuda_ctx) |*c| c else return null;
-        self.pinned_mutex.lock();
-        defer self.pinned_mutex.unlock();
-        if (self.stream_pool.pop()) |s| return s;
-        return ctx.createStream() catch return null;
-    }
-
-    fn releaseStream(self: *Decoder, s: cuda.Stream) void {
-        self.pinned_mutex.lock();
-        defer self.pinned_mutex.unlock();
-        self.stream_pool.append(self.gpa, s) catch {
-            if (self.cuda_ctx) |*ctx| ctx.destroyStream(s);
-        };
-    }
-
-    /// Borrow a readback queue from the pool (creating one on demand).
-    /// Returns null if creation fails, in which case the caller falls back
-    /// to the context's service queue.
-    fn acquireOclQueue(self: *Decoder) ?opencl.Queue {
-        const ctx = if (self.ocl_ctx) |*c| c else return null;
-        self.pinned_mutex.lock();
-        defer self.pinned_mutex.unlock();
-        if (self.ocl_queue_pool.pop()) |q| return q;
-        return ctx.createQueue() catch null;
-    }
-
-    fn releaseOclQueue(self: *Decoder, q: opencl.Queue) void {
-        self.pinned_mutex.lock();
-        defer self.pinned_mutex.unlock();
-        self.ocl_queue_pool.append(self.gpa, q) catch {
-            if (self.ocl_ctx) |*ctx| ctx.destroyQueue(q);
-        };
-    }
-
-    fn acquireOclStaging(self: *Decoder, size: u32) !opencl.Staging {
-        const ctx = if (self.ocl_ctx) |*c| c else return error.OutOfMemory;
-        self.pinned_mutex.lock();
-        defer self.pinned_mutex.unlock();
-        while (self.ocl_pool.pop()) |stg| {
-            if (stg.len >= size) return stg;
-            ctx.destroyStaging(stg); // stale (smaller) buffer; drop it
-        }
-        return ctx.createStaging(size) catch error.OutOfMemory;
-    }
-
-    fn releaseOclStaging(self: *Decoder, stg: opencl.Staging) void {
-        self.pinned_mutex.lock();
-        defer self.pinned_mutex.unlock();
-        self.ocl_pool.append(self.gpa, stg) catch {
-            if (self.ocl_ctx) |*ctx| ctx.destroyStaging(stg);
-        };
-    }
-
-    fn acquireMetalStaging(self: *Decoder, size: u32) !metal.Staging {
-        self.pinned_mutex.lock();
-        defer self.pinned_mutex.unlock();
-        while (self.metal_pool.pop()) |stg| {
-            if (stg.len >= size) return stg;
-            metal.destroyStaging(stg); // stale (smaller) buffer; drop it
-        }
-        return metal.createStaging(self.metal_queue.?, size) catch error.OutOfMemory;
-    }
-
-    fn releaseMetalStaging(self: *Decoder, stg: metal.Staging) void {
-        self.pinned_mutex.lock();
-        defer self.pinned_mutex.unlock();
-        self.metal_pool.append(self.gpa, stg) catch {
-            metal.destroyStaging(stg);
-        };
-    }
-
     fn printDirectStats(self: *const Decoder, comptime label: []const u8) void {
         const fast = self.gpu_fast.load(.monotonic);
         const slow = self.gpu_slow.load(.monotonic);
@@ -1391,39 +1108,13 @@ pub const Decoder = struct {
 
     pub fn close(self: *Decoder) void {
         const gpa = self.gpa;
-        // All requests are done, this only lets the SDK leave its last callback.
-        // After a failed GPU decode the SDK can lose count of its jobs, and
-        // FlushJobs would never return.
-        if (!self.decode_failed.load(.monotonic)) self.codec.flushJobs();
         if (self.clip_attrs) |a| api.release(a);
         if (self.audio_if) |a| api.release(a);
         if (self.clip_ex) |e| api.release(e);
         api.release(self.clip);
-        api.release(self.codec);
-        // drain the staging pools before their backing context goes away
-        if (self.cuda_ctx) |*ctx| {
-            for (self.pinned_pool.items) |buf| self.freeStaging(buf);
-            self.pinned_pool.deinit(gpa);
-            for (self.stream_pool.items) |s| ctx.destroyStream(s);
-            self.stream_pool.deinit(gpa);
-            if (self.cuda_direct and envFlag("BRAW_CUDA_STATS", false)) self.printDirectStats("cuda");
-        }
-        if (self.metal_queue != null) {
-            for (self.metal_pool.items) |stg| metal.destroyStaging(stg);
-            self.metal_pool.deinit(gpa);
-        }
-        if (self.ocl_ctx) |*ctx| {
-            for (self.ocl_pool.items) |stg| ctx.destroyStaging(stg);
-            self.ocl_pool.deinit(gpa);
-            for (self.ocl_queue_pool.items) |q| ctx.destroyQueue(q);
-            self.ocl_queue_pool.deinit(gpa);
-            if (self.ocl_direct and envFlag("BRAW_OCL_STATS", false)) self.printDirectStats("ocl");
-        }
-        if (self.cuda_ctx) |*ctx| ctx.destroy();
-        if (self.ocl_ctx) |*ctx| ctx.destroy();
-        if (self.metal_device) |d| api.release(d);
-        if (self.ocl_device) |d| api.release(d);
-        api.release(self.factory);
+        if (self.pipeline == .cuda and self.cuda_direct and envFlag("BRAW_CUDA_STATS", false)) self.printDirectStats("cuda");
+        if (self.pipeline == .opencl and self.ocl_direct and envFlag("BRAW_OCL_STATS", false)) self.printDirectStats("ocl");
+        self.codec.release();
         loader.release(self.lib);
         if (self.camera_type.len > 0) gpa.free(self.camera_type);
         self.clip_props.deinit(gpa);
@@ -1432,13 +1123,13 @@ pub const Decoder = struct {
     }
 
     fn submitRead(self: *Decoder, n: u64, req: *Request) !void {
-        self.submit_mutex.lock();
-        defer self.submit_mutex.unlock();
+        self.codec.submit_mutex.lock();
+        defer self.codec.submit_mutex.unlock();
         var job_opt: ?*api.IBlackmagicRawJob = null;
         if (self.clip.v.createJobReadFrame(self.clip, n, &job_opt) != api.S_OK) return error.DecodeFailed;
         const job = job_opt orelse return error.DecodeFailed;
         // without user data the callback can't find the request and the
-        // event would never be signaled (permanent hang in waitRequest)
+        // event would never be signaled (permanent hang)
         if (job.v.setUserData(job, req) != api.S_OK) {
             api.release(job);
             return error.DecodeFailed;
@@ -1449,15 +1140,6 @@ pub const Decoder = struct {
         }
     }
 
-    fn waitRequest(self: *Decoder, req: *Request) void {
-        // 120s should cover 12K CPU decodes on slow machines; if it trips,
-        // FlushJobs drains everything and guarantees our callbacks ran.
-        req.event.timedWait(120 * std.time.ns_per_s) catch {
-            self.codec.flushJobs();
-            req.event.wait();
-        };
-    }
-
     /// Requester-side completion: finish the GPU readback, copy the decoded
     /// planes into the destination, and release whatever cbProcessComplete
     /// parked in `req.pending` — also on failure paths, so it must run for
@@ -1466,7 +1148,7 @@ pub const Decoder = struct {
         const p = &req.pending;
         defer {
             if (p.frame) |fr| api.release(fr);
-            if (p.mtl_staging) |s| self.releaseMetalStaging(s);
+            if (p.mtl_staging) |s| self.codec.releaseMetalStaging(s);
             if (p.image) |img| api.release(img);
             p.* = .{};
         }
@@ -1534,7 +1216,7 @@ pub const Decoder = struct {
     /// size is derived from the resource size (3 equal planes), so this is
     /// bit-depth agnostic.
     fn copyCudaPlanesDirect(self: *Decoder, req: *Request, dest: *const formats.Dest, dev: usize) void {
-        const ctx = if (self.cuda_ctx) |*c| c else return;
+        const ctx = if (self.codec.cuda_ctx) |*c| c else return;
         const plane_bytes: usize = @as(usize, req.pending.size) / 3;
         const wbytes = plane_bytes / dest.height;
         var planes: [3]cuda.PlaneCopy = undefined;
@@ -1559,8 +1241,8 @@ pub const Decoder = struct {
         // waits internally, so the stream carries no in-flight work once it
         // returns and is safe to recycle.
         const copy_result = if (self.cuda_stream) blk: {
-            const stream = self.acquireStream() orelse break :blk ctx.copyPlanesDtoH(&planes);
-            defer self.releaseStream(stream);
+            const stream = self.codec.acquireStream() orelse break :blk ctx.copyPlanesDtoH(&planes);
+            defer self.codec.releaseStream(stream);
             break :blk ctx.copyPlanesDtoHAsync(&planes, stream);
         } else ctx.copyPlanesDtoH(&planes);
         copy_result catch {
@@ -1576,16 +1258,16 @@ pub const Decoder = struct {
     /// plane copy/de-interleave. Serves the formats the direct path can't
     /// handle and any frame whose direct cuMemcpy2D failed.
     fn cudaStagingCopy(self: *Decoder, req: *Request, dest: *const formats.Dest, dev: usize) void {
-        const ctx = if (self.cuda_ctx) |*c| c else return;
+        const ctx = if (self.codec.cuda_ctx) |*c| c else return;
         const size = req.pending.size;
-        const buf = self.acquirePinned(size) catch {
+        const buf = self.codec.acquirePinned(size) catch {
             req.oom = true;
             return;
         };
-        defer self.releasePinned(buf);
+        defer self.codec.releasePinned(buf);
         const copy_result = if (self.cuda_stream) blk: {
-            const stream = self.acquireStream() orelse break :blk ctx.readback(buf.ptr, dev, size);
-            defer self.releaseStream(stream);
+            const stream = self.codec.acquireStream() orelse break :blk ctx.readback(buf.ptr, dev, size);
+            defer self.codec.releaseStream(stream);
             break :blk ctx.readbackAsync(buf.ptr, dev, size, stream);
         } else ctx.readback(buf.ptr, dev, size);
         copy_result catch {
@@ -1609,7 +1291,7 @@ pub const Decoder = struct {
     /// direct path for the rest of the decoder's life; other failures
     /// retry next frame like the CUDA path.
     fn copyOclPlanesDirect(self: *Decoder, req: *Request, dest: *const formats.Dest, mem: opencl.Mem) void {
-        const ctx = if (self.ocl_ctx) |*c| c else return;
+        const ctx = if (self.codec.ocl_ctx) |*c| c else return;
         const layout = opencl.planarLayout(req.pending.size, dest.height) orelse {
             // padded/misreported buffer: rect addressing would misalign
             self.oclStagingCopy(req, dest, mem);
@@ -1633,11 +1315,11 @@ pub const Decoder = struct {
         // release (or on QueueBroken destroy) the queue before the staging
         // fallback borrows its own
         const copy_result = blk: {
-            const queue = self.acquireOclQueue() orelse ctx.service_queue;
+            const queue = self.codec.acquireOclQueue() orelse ctx.service_queue;
             const r = ctx.copyPlanesToHost(queue, mem, &planes);
             if (queue != ctx.service_queue) {
                 const broken = if (r) |_| false else |e| e == error.QueueBroken;
-                if (broken) ctx.destroyQueue(queue) else self.releaseOclQueue(queue);
+                if (broken) ctx.destroyQueue(queue) else self.codec.releaseOclQueue(queue);
             }
             break :blk r;
         };
@@ -1661,13 +1343,13 @@ pub const Decoder = struct {
     /// copy/de-interleave, unmap. All on a pooled queue so the copy overlaps
     /// the SDK's decode work on its own queue.
     fn oclStagingCopy(self: *Decoder, req: *Request, dest: *const formats.Dest, mem: opencl.Mem) void {
-        const ctx = if (self.ocl_ctx) |*c| c else return;
+        const ctx = if (self.codec.ocl_ctx) |*c| c else return;
         const size = req.pending.size;
-        const stg = self.acquireOclStaging(size) catch {
+        const stg = self.codec.acquireOclStaging(size) catch {
             req.oom = true;
             return;
         };
-        const queue = self.acquireOclQueue() orelse ctx.service_queue;
+        const queue = self.codec.acquireOclQueue() orelse ctx.service_queue;
         // QueueBroken means the queue may still hold in-flight work touching
         // the staging buffer — destroy both instead of pooling them.
         var broken = false;
@@ -1676,8 +1358,8 @@ pub const Decoder = struct {
                 if (queue != ctx.service_queue) ctx.destroyQueue(queue);
                 ctx.destroyStaging(stg);
             } else {
-                if (queue != ctx.service_queue) self.releaseOclQueue(queue);
-                self.releaseOclStaging(stg);
+                if (queue != ctx.service_queue) self.codec.releaseOclQueue(queue);
+                self.codec.releaseOclStaging(stg);
             }
         }
         const src = ctx.stageAndMap(queue, mem, stg, size) catch |e| {
@@ -1707,7 +1389,7 @@ pub const Decoder = struct {
             .collect_all_meta = false,
         };
         try self.submitRead(n, &req);
-        self.waitRequest(&req);
+        req.event.wait();
         self.finishRequest(&req);
         moveReqMeta(&req, out);
         if (req.oom) return error.OutOfMemory;
@@ -1726,12 +1408,12 @@ pub const Decoder = struct {
             .scale = self.scale.toApi(),
             .collect_all_meta = self.collect_all_meta,
         };
-        // Metal is not limited: unified memory, and no Mac to measure on.
-        const limited = self.pipeline == .cuda or self.pipeline == .opencl;
-        if (limited) self.gpu_slots.acquire();
-        defer if (limited) self.gpu_slots.release();
+        // Scaled images are smaller, and their speed drops with only 4.
+        const slots: usize = if (self.pipeline == .cpu) 0 else if (self.scale == .full) 2 else 1;
+        self.codec.gpu_slots.acquire(slots);
+        defer self.codec.gpu_slots.release(slots);
         try self.submitRead(n, &req);
-        self.waitRequest(&req);
+        req.event.wait();
         self.finishRequest(&req);
         moveReqMeta(&req, out);
         out.fail_stage = req.fail_stage;
@@ -1815,16 +1497,6 @@ fn moveReqMeta(req: *Request, out: *FrameMeta) void {
 test {
     _ = @import("braw/api.zig");
     _ = @import("braw/opencl.zig");
-}
-
-test "Pipeline.parse: all backends, case-insensitive, no opengl" {
-    try std.testing.expectEqual(Pipeline.cpu, Pipeline.parse("cpu").?);
-    try std.testing.expectEqual(Pipeline.cuda, Pipeline.parse("CUDA").?);
-    try std.testing.expectEqual(Pipeline.metal, Pipeline.parse("Metal").?);
-    try std.testing.expectEqual(Pipeline.opencl, Pipeline.parse("OpenCL").?);
-    // the SDK has no OpenGL decode pipeline (display interop only)
-    try std.testing.expectEqual(@as(?Pipeline, null), Pipeline.parse("opengl"));
-    try std.testing.expectEqual(@as(?Pipeline, null), Pipeline.parse(""));
 }
 
 test "directCopyEligible: verbatim planar copies only" {

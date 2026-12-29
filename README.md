@@ -60,7 +60,7 @@ Parameters (both frameworks):
 | `bitdepth` | 8, 16 or 32 (32 = float). Unset = auto: 16-bit, or 32-bit float for Linear gamma. `fp=true` with 16 = half float (VapourSynth only) |
 | `audio` | AviSynth only: attach audio track (default true) |
 | `scale` | decode at 1/2/4/8 resolution |
-| `pipeline` | VapourSynth only: decode on `cpu` (default), `cuda` (NVIDIA, Linux/Windows), `metal` (Apple GPU, macOS) or `opencl` (any OpenCL GPU — the option for AMD/Intel). On Apple Silicon `metal` decodes about 2.5x faster with a quarter of the CPU time per frame. On an RTX 3080 `cuda` is about 1.8x and `opencl` 1.6x faster at full resolution, 1.2x and 1.1x at half resolution. See `doc/gpu-benchmark.md` |
+| `pipeline` | VapourSynth only: decode on `cpu` (default), `cuda` (NVIDIA, Linux/Windows), `metal` (Apple GPU, macOS) or `opencl` (any OpenCL GPU — the option for AMD/Intel). On Apple Silicon `metal` decodes about 2x faster with a quarter of the CPU time per frame. On an RTX 3080 `cuda` is about 1.8x and `opencl` 1.6x faster at full resolution, 1.2x and 1.1x at half resolution. See `doc/gpu-benchmark.md` |
 | `kelvin, tint, exposure, iso` | per-frame processing overrides |
 | `gamma, gamut, colorscience` | color science overrides (e.g. `gamma="Rec.709"`); invalid values error at open |
 | `highlightrecovery, gamutcompression` | processing toggles |
@@ -74,6 +74,9 @@ Defaults decode "as shot": camera metadata plus an auto-applied
 `BRAWSidecarAttached` prop; parameters override both). A 3D LUT is applied
 after `gamma`/`gamut`. Sidecar entries the SDK rejects are listed in the
 `BRAWSidecarError` prop and, in VapourSynth, in the log.
+
+Open clips with the same `pipeline` and `threads` share one decoder, so more
+clips hardly need more memory.
 
 Frame props: `_DurationNum/Den`, `_AbsoluteTime`, `_Matrix`, `_Range` (AviSynth: `_ColorRange`)
 (+`_Transfer`/`_Primaries` for standard gamma/gamut without 3D LUT), plus

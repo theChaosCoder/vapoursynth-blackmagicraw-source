@@ -14,7 +14,9 @@
 - Release zips for macOS require 14.0.
 - Wheels require VapourSynth R74+ and Python 3.12+. Release zips work from R66.
 - AviSynth+ 3.7.1 is the minimum. 0.5.0 already failed to load in older versions.
-- `cuda` and `opencl` need less GPU memory with many threads.
+- Open clips share one decoder. Scripts with many clips need far less RAM and
+  GPU memory. Interleaved full-size clips are about 15 % slower with `cuda`.
+- GPU decoding needs less memory with many threads.
 - Update `vapoursynth-zig` to 5.0.0 and `avisynth-zig` to 0.2.0.
 
 ### Removed
