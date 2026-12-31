@@ -167,6 +167,8 @@ pub const OpenOptions = struct {
     depth: ?formats.Depth = null,
     scale: Scale = .full,
     collect_all_meta: bool = false,
+    /// Return the frame before a dropped one instead of failing.
+    repeat_dropped: bool = false,
     frame_overrides: FrameOverrides = .{},
     clip_overrides: ClipOverrides = .{},
 };
@@ -200,9 +202,12 @@ pub const Info = struct {
 
 /// Clip prop with the sidecar problems reported by the SDK.
 pub const sidecar_error_prop = "BRAWSidecarError";
+/// Frame prop of a frame returned for a dropped one.
+pub const dropped_frame_prop = "BRAWDroppedFrame";
 
 pub const OpenError = error{
     LibraryNotFound,
+    OtherLibraryLoaded,
     FactoryFailed,
     CodecFailed,
     UnsupportedRuntime,
@@ -228,15 +233,14 @@ pub fn formatDecodeError(
     n: i64,
     fm: *const FrameMeta,
 ) [:0]const u8 {
+    const what = switch (e) {
+        error.DroppedFrame => return std.mem.printSentinel(buf, prefix ++ ": the camera dropped frame {d} " ++
+            "(repeatdropped=true returns the frame before it)", .{n}, 0) catch prefix ++ ": dropped frame",
+        error.OutOfMemory => "out of memory",
+        error.DecodeFailed => "decode failed",
+    };
     return std.mem.printSentinel(buf, prefix ++ ": {s} for frame {d} ({s}, hr=0x{x})", .{
-        switch (e) {
-            error.DroppedFrame => "dropped frame in source clip",
-            error.OutOfMemory => "out of memory",
-            error.DecodeFailed => "decode failed",
-        },
-        n,
-        fm.fail_stage,
-        @as(u32, @bitCast(fm.fail_hr)),
+        what, n, fm.fail_stage, @as(u32, @bitCast(fm.fail_hr)),
     }, 0) catch prefix ++ ": decode failed";
 }
 
@@ -308,6 +312,7 @@ const Request = struct {
     event: sync.Event = .{},
     hr: api.HRESULT = api.S_OK,
     fail_stage: []const u8 = "",
+    dropped: bool = false, // the camera did not record this frame
     oom: bool = false,
     pending: Pending = .{},
 
@@ -367,7 +372,10 @@ fn cbReadComplete(_: *anyopaque, job: *api.IBlackmagicRawJob, hr: api.HRESULT, f
     defer api.release(job);
     const req = reqFromJob(job) orelse return;
 
-    if (hr != api.S_OK) return failAndSignal(req, hr, "read frame");
+    if (hr != api.S_OK) {
+        req.dropped = hr == api.E_UNEXPECTED;
+        return failAndSignal(req, hr, "read frame");
+    }
     const frame = frame_opt orelse
         return failAndSignal(req, api.E_FAIL, "read frame (no frame object)");
 
@@ -408,7 +416,7 @@ fn cbReadComplete(_: *anyopaque, job: *api.IBlackmagicRawJob, hr: api.HRESULT, f
     var decode_job: ?*api.IBlackmagicRawJob = null;
     const dhr = frame.v.createJobDecodeAndProcessFrame(frame, req.decoder.clip_attrs, req.frame_attrs, &decode_job);
     if (dhr != api.S_OK or decode_job == null) {
-        return failAndSignal(req, dhr, "create decode job");
+        return failAndSignal(req, if (dhr != api.S_OK) dhr else api.E_FAIL, "create decode job");
     }
     const dj = decode_job.?;
     // an unset user data pointer would strand the request forever: the
@@ -750,6 +758,7 @@ pub const Decoder = struct {
     scale: Scale,
     resource_format: api.ResourceFormat,
     collect_all_meta: bool,
+    repeat_dropped: bool,
     frame_overrides: FrameOverrides,
 
     info: Info,
@@ -770,12 +779,11 @@ pub const Decoder = struct {
         var diag: ?[]u8 = null;
         const lib = loader.acquire(gpa, opts.libpath, opts.plugin_dir, &diag) catch |e| {
             if (diag) |dtext| {
-                err_detail.* = std.fmt.allocPrint(gpa, "{s}; searched:\n{s}", .{
-                    if (e == error.UnsupportedRuntime)
-                        "Blackmagic RAW 6.0 or newer is required"
-                    else
-                        "no usable Blackmagic RAW library",
-                    dtext,
+                err_detail.* = (switch (e) {
+                    error.OtherLibraryLoaded => std.fmt.allocPrint(gpa, "'libpath' is not the library this process " ++
+                        "already uses:\n{s}\nRestart the program to switch.", .{dtext}),
+                    error.UnsupportedRuntime => std.fmt.allocPrint(gpa, "Blackmagic RAW 6.0 or newer is required; searched:\n{s}", .{dtext}),
+                    else => std.fmt.allocPrint(gpa, "no usable Blackmagic RAW library; searched:\n{s}", .{dtext}),
                 }) catch null;
                 gpa.free(dtext);
             }
@@ -803,6 +811,7 @@ pub const Decoder = struct {
             .scale = opts.scale,
             .resource_format = formats.resourceFormat(opts.depth orelse .u16_, opts.pipeline != .cpu),
             .collect_all_meta = opts.collect_all_meta,
+            .repeat_dropped = opts.repeat_dropped,
             .frame_overrides = opts.frame_overrides,
             .info = undefined,
             .camera_type = @constCast(""),
@@ -1175,21 +1184,28 @@ pub const Decoder = struct {
         gpa.destroy(self);
     }
 
-    fn submitRead(self: *Decoder, n: u64, req: *Request) !void {
+    /// Submit the read job for frame `n`. `req` gets the result, also if the
+    /// job cannot be submitted.
+    fn submitRead(self: *Decoder, n: u64, req: *Request) void {
         self.codec.submit_mutex.lock();
         defer self.codec.submit_mutex.unlock();
         var job_opt: ?*api.IBlackmagicRawJob = null;
-        if (self.clip.v.createJobReadFrame(self.clip, n, &job_opt) != api.S_OK) return error.DecodeFailed;
-        const job = job_opt orelse return error.DecodeFailed;
+        const chr = self.clip.v.createJobReadFrame(self.clip, n, &job_opt);
+        if (chr != api.S_OK or job_opt == null) {
+            return failAndSignal(req, if (chr != api.S_OK) chr else api.E_FAIL, "create read job");
+        }
+        const job = job_opt.?;
         // without user data the callback can't find the request and the
         // event would never be signaled (permanent hang)
-        if (job.v.setUserData(job, req) != api.S_OK) {
+        const uhr = job.v.setUserData(job, req);
+        if (uhr != api.S_OK) {
             api.release(job);
-            return error.DecodeFailed;
+            return failAndSignal(req, uhr, "set read job user data");
         }
-        if (job.v.submit(job) != api.S_OK) {
+        const shr = job.v.submit(job);
+        if (shr != api.S_OK) {
             api.release(job);
-            return error.DecodeFailed;
+            return failAndSignal(req, shr, "submit read job");
         }
     }
 
@@ -1443,7 +1459,7 @@ pub const Decoder = struct {
             .scale = self.scale.toApi(),
             .collect_all_meta = false,
         };
-        try self.submitRead(n, &req);
+        self.submitRead(n, &req);
         req.event.wait();
         const overrides = if (req.hr == api.S_OK) self.checkFrameOverrides(req.pending.frame.?, err_detail) else {};
         self.finishRequest(&req);
@@ -1454,8 +1470,24 @@ pub const Decoder = struct {
     }
 
     /// Decode frame `n` into `dest` (plane pointers/strides prepared by the
-    /// adapter). Frame metadata lands in `out`.
+    /// adapter). Frame metadata lands in `out`, which must be empty. For a
+    /// dropped frame both can come from the frame before it.
     pub fn decodeFrame(self: *Decoder, n: u64, dest: *const formats.Dest, out: *FrameMeta) DecodeError!void {
+        // Scaled images are smaller, and their speed drops with only 4.
+        const slots: usize = if (self.pipeline == .cpu) 0 else if (self.scale == .full) 2 else 1;
+        self.codec.gpu_slots.acquire(slots);
+        defer self.codec.gpu_slots.release(slots);
+        var source = n;
+        while (true) {
+            if (self.decodeRecorded(source, dest, out)) break else |e| {
+                if (e != error.DroppedFrame or !self.repeat_dropped or source == 0) return e;
+            }
+            source -= 1;
+        }
+        if (source != n) try out.props.append(self.gpa, dropped_frame_prop, .{ .int = 1 });
+    }
+
+    fn decodeRecorded(self: *Decoder, n: u64, dest: *const formats.Dest, out: *FrameMeta) DecodeError!void {
         var req = Request{
             .decoder = self,
             .gpa = self.gpa,
@@ -1465,24 +1497,16 @@ pub const Decoder = struct {
             .scale = self.scale.toApi(),
             .collect_all_meta = self.collect_all_meta,
         };
-        // Scaled images are smaller, and their speed drops with only 4.
-        const slots: usize = if (self.pipeline == .cpu) 0 else if (self.scale == .full) 2 else 1;
-        self.codec.gpu_slots.acquire(slots);
-        defer self.codec.gpu_slots.release(slots);
-        try self.submitRead(n, &req);
+        self.submitRead(n, &req);
         req.event.wait();
         self.finishRequest(&req);
         moveReqMeta(&req, out);
         out.fail_stage = req.fail_stage;
         out.fail_hr = req.hr;
         if (req.oom) return error.OutOfMemory;
-        if (req.hr != api.S_OK) {
-            return switch (req.hr) {
-                api.E_UNEXPECTED => error.DroppedFrame,
-                api.E_OUTOFMEMORY => error.OutOfMemory,
-                else => error.DecodeFailed,
-            };
-        }
+        if (req.dropped) return error.DroppedFrame;
+        if (req.hr == api.E_OUTOFMEMORY) return error.OutOfMemory;
+        if (req.hr != api.S_OK) return error.DecodeFailed;
     }
 
     /// List the valid values for a string-valued clip processing attribute

@@ -1,17 +1,23 @@
 //! braw-probe — development/verification CLI for the brawsource core.
-//!
-//! Usage:
-//!   braw-probe [options] <clip.braw>
-//!     --libpath <path>   BlackmagicRawAPI library file or directory
-//!     --frame <n>        decode frame n (default: no decode)
-//!     --out <file.ppm>   write decoded frame as PPM (u8/u16) or raw floats
-//!     --depth <d>        u8 | u16 | f16 | f32 (default u16)
-//!     --scale <s>        1 | 2 | 4 | 8 (default 1)
-//!     --all-meta         dump every metadata key
-//!     --audio <file.raw> dump first ~2s of packed PCM to file
 
 const std = @import("std");
 const core = @import("core");
+
+const usage =
+    \\usage: braw-probe [options] <clip.braw>
+    \\  --libpath <path>   Blackmagic RAW library file or folder
+    \\  --pipeline <p>     cpu | cuda | metal | opencl (default cpu)
+    \\  --scale <s>        1 | 2 | 4 | 8 (default 1)
+    \\  --depth <d>        u8 | u16 | f16 | f32 (default u16)
+    \\  --frame <n>        decode frame n and print its metadata
+    \\  --out <file>       with --frame: write it as PPM (u8, u16) or raw planes (f16, f32)
+    \\  --bench <n>        decode n frames one after the other and print the speed
+    \\  --audio <file>     write the first 2 seconds as packed PCM
+    \\  --all-meta         print all metadata
+    \\  --list-attrs       print the valid gamma, gamut and colorscience values
+    \\  --help             print this text
+    \\
+;
 
 fn fatal(comptime fmt: []const u8, args: anytype) noreturn {
     std.debug.print("error: " ++ fmt ++ "\n", args);
@@ -59,7 +65,10 @@ fn parseArgs(args: std.process.Args, gpa: std.mem.Allocator) Args {
         }
     }.f;
     while (it.next()) |arg| {
-        if (std.mem.eql(u8, arg, "--libpath")) {
+        if (std.mem.eql(u8, arg, "--help")) {
+            std.debug.print(usage, .{});
+            std.process.exit(0);
+        } else if (std.mem.eql(u8, arg, "--libpath")) {
             a.libpath = keep(gpa, nextValue(&it));
         } else if (std.mem.eql(u8, arg, "--frame")) {
             a.frame = std.fmt.parseInt(u64, nextValue(&it), 10) catch fatal("bad --frame", .{});
@@ -75,7 +84,7 @@ fn parseArgs(args: std.process.Args, gpa: std.mem.Allocator) Args {
         } else if (std.mem.eql(u8, arg, "--list-attrs")) {
             a.list_attrs = true;
         } else if (std.mem.eql(u8, arg, "--pipeline")) {
-            a.pipeline = core.decoder.Pipeline.parse(nextValue(&it)) orelse fatal("pipeline must be cpu|cuda|metal", .{});
+            a.pipeline = core.decoder.Pipeline.parse(nextValue(&it)) orelse fatal("pipeline must be cpu|cuda|metal|opencl", .{});
         } else if (std.mem.eql(u8, arg, "--bench")) {
             a.bench = std.fmt.parseInt(u32, nextValue(&it), 10) catch fatal("bad --bench", .{});
         } else if (std.mem.eql(u8, arg, "--audio")) {
@@ -123,6 +132,7 @@ fn runBench(gpa: std.mem.Allocator, w: *std.Io.Writer, dec: *core.Decoder, a: Ar
     var wi: u64 = 0;
     while (wi < @min(fc, 4)) : (wi += 1) {
         dec.decodeFrame(wi, &dest, &fm) catch {};
+        fm.deinit(gpa);
     }
 
     const t0 = nowMs();
@@ -131,6 +141,7 @@ fn runBench(gpa: std.mem.Allocator, w: *std.Io.Writer, dec: *core.Decoder, a: Ar
     while (i < a.bench) : (i += 1) {
         const n = @as(u64, i) % fc;
         dec.decodeFrame(n, &dest, &fm) catch |e| fatal("bench decode failed: {t} ({s})", .{ e, fm.fail_stage });
+        fm.deinit(gpa);
         done += 1;
     }
     const t1 = nowMs();
@@ -150,7 +161,10 @@ pub fn main(init: std.process.Init) !void {
     var args_arena = std.heap.ArenaAllocator.init(gpa);
     defer args_arena.deinit();
     const a = parseArgs(init.minimal.args, args_arena.allocator());
-    const clip_path = a.clip orelse fatal("usage: braw-probe [options] <clip.braw>", .{});
+    const clip_path = a.clip orelse {
+        std.debug.print(usage, .{});
+        std.process.exit(2);
+    };
 
     var stdout_buf: [4096]u8 = undefined;
     var stdout_w = std.Io.File.stdout().writer(io, &stdout_buf);
@@ -215,6 +229,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     if (a.frame) |n| {
+        if (n >= info.frame_count) fatal("--frame must be below {d}", .{info.frame_count});
         const t0 = nowMs();
         const width = info.out_width;
         const height = info.out_height;

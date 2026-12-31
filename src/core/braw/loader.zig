@@ -66,10 +66,28 @@ const win32 = if (is_windows) struct {
     pub const INVALID_FILE_ATTRIBUTES: u32 = 0xFFFF_FFFF;
     pub const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
     pub const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x8;
+    pub const FILE_SHARE_ALL: u32 = 0x7;
+    pub const OPEN_EXISTING: u32 = 3;
+    /// Longest path or environment variable, including the terminator.
+    pub const MAX_WIDE = 32768;
+    /// BY_HANDLE_FILE_INFORMATION
+    pub const FileInfo = extern struct {
+        attributes: u32,
+        times: [6]u32,
+        volume: u32,
+        size: [2]u32,
+        links: u32,
+        index: [2]u32,
+    };
     pub extern "kernel32" fn GetFileAttributesW([*:0]const u16) callconv(.winapi) u32;
     pub extern "kernel32" fn LoadLibraryExW([*:0]const u16, ?*anyopaque, u32) callconv(.winapi) ?*anyopaque;
     pub extern "kernel32" fn GetLastError() callconv(.winapi) u32;
     pub extern "kernel32" fn GetProcAddress(*anyopaque, [*:0]const u8) callconv(.winapi) ?*const anyopaque;
+    pub extern "kernel32" fn GetEnvironmentVariableW([*:0]const u16, [*]u16, u32) callconv(.winapi) u32;
+    pub extern "kernel32" fn GetFullPathNameW([*:0]const u16, u32, [*]u16, ?*anyopaque) callconv(.winapi) u32;
+    pub extern "kernel32" fn CreateFileW([*:0]const u16, u32, u32, ?*anyopaque, u32, u32, ?*anyopaque) callconv(.winapi) usize;
+    pub extern "kernel32" fn GetFileInformationByHandle(usize, *FileInfo) callconv(.winapi) c_int;
+    pub extern "kernel32" fn CloseHandle(usize) callconv(.winapi) c_int;
 } else struct {};
 
 // Filesystem probing goes through libc/win32 directly: the core must stay
@@ -98,10 +116,64 @@ fn isDir(path: []const u8) bool {
     return true;
 }
 
-fn getEnv(name: [:0]const u8) ?[]const u8 {
-    const v = std.c.getenv(name.ptr) orelse return null;
-    const s = std.mem.span(v);
-    return if (s.len == 0) null else s;
+/// Value of an environment variable, null if unset or empty. Caller frees.
+fn getEnv(gpa: std.mem.Allocator, comptime name: [:0]const u8) error{OutOfMemory}!?[]u8 {
+    if (is_windows) {
+        // getenv returns ANSI text, which garbles non-ASCII paths
+        const buf = try gpa.alloc(u16, win32.MAX_WIDE);
+        defer gpa.free(buf);
+        const n = win32.GetEnvironmentVariableW(std.unicode.utf8ToUtf16LeStringLiteral(name), buf.ptr, win32.MAX_WIDE);
+        if (n == 0 or n >= win32.MAX_WIDE) return null;
+        return try std.unicode.wtf16LeToWtf8Alloc(gpa, buf[0..n]);
+    }
+    const s = std.mem.span(std.c.getenv(name.ptr) orelse return null);
+    return if (s.len == 0) null else try gpa.dupe(u8, s);
+}
+
+/// Absolute form of `path`, symlinks unresolved. Returns a copy of `path` if
+/// that fails. Caller frees.
+fn absolutePath(gpa: std.mem.Allocator, path: [:0]const u8) error{OutOfMemory}![:0]u8 {
+    if (is_windows) {
+        const w = std.unicode.utf8ToUtf16LeAllocZ(gpa, path) catch return try gpa.dupeSentinel(u8, path, 0);
+        defer gpa.free(w);
+        const buf = try gpa.alloc(u16, win32.MAX_WIDE);
+        defer gpa.free(buf);
+        const n = win32.GetFullPathNameW(w.ptr, win32.MAX_WIDE, buf.ptr, null);
+        if (n == 0 or n >= win32.MAX_WIDE) return try gpa.dupeSentinel(u8, path, 0);
+        return try std.unicode.wtf16LeToWtf8AllocZ(gpa, buf[0..n]);
+    }
+    var buf: [std.c.PATH_MAX]u8 = undefined;
+    if (std.fs.path.isAbsolute(path) or std.c.getcwd(&buf, buf.len) == null) return try gpa.dupeSentinel(u8, path, 0);
+    return try std.fs.path.joinZ(gpa, &.{ std.mem.sliceTo(&buf, 0), path });
+}
+
+/// Bytes that are equal for all paths to the same file, empty if there is no
+/// such file. Caller frees.
+fn fileId(gpa: std.mem.Allocator, path: [:0]const u8) error{OutOfMemory}![]u8 {
+    if (is_windows) {
+        const w = std.unicode.utf8ToUtf16LeAllocZ(gpa, path) catch return gpa.alloc(u8, 0);
+        defer gpa.free(w);
+        const file = win32.CreateFileW(w.ptr, 0, win32.FILE_SHARE_ALL, null, win32.OPEN_EXISTING, 0, null);
+        if (file == std.math.maxInt(usize)) return gpa.alloc(u8, 0);
+        defer _ = win32.CloseHandle(file);
+        var info: win32.FileInfo = undefined;
+        if (win32.GetFileInformationByHandle(file, &info) == 0) return gpa.alloc(u8, 0);
+        return gpa.dupe(u8, std.mem.sliceAsBytes(&[_]u32{ info.volume, info.index[0], info.index[1] }));
+    }
+    var buf: [std.c.PATH_MAX]u8 = undefined;
+    const real = std.c.realpath(path.ptr, &buf) orelse return gpa.alloc(u8, 0);
+    return gpa.dupe(u8, std.mem.span(real));
+}
+
+/// Path of the library inside `dir`. On macOS `dir` can be the framework
+/// itself, which the library name already contains.
+fn libraryIn(gpa: std.mem.Allocator, dir: []const u8, lib_name: []const u8) error{OutOfMemory}![:0]u8 {
+    if (std.fs.path.dirname(lib_name)) |framework| {
+        if (std.mem.eql(u8, std.fs.path.basename(dir), framework)) {
+            return try std.fs.path.joinZ(gpa, &.{ dir, std.fs.path.basename(lib_name) });
+        }
+    }
+    return try std.fs.path.joinZ(gpa, &.{ dir, lib_name });
 }
 
 const CreateFactoryFn = *const fn () callconv(.c) ?*api.IBlackmagicRawFactory;
@@ -111,7 +183,8 @@ const SafeArrayNoArgFn = *const fn (*api.SafeArray) callconv(.c) api.HRESULT;
 
 pub const Lib = struct {
     handle: *anyopaque,
-    path: [:0]u8,
+    path: [:0]u8, // absolute
+    file_id: []u8, // at the time of loading
     refs: usize,
 
     createFactory: CreateFactoryFn,
@@ -124,7 +197,7 @@ pub const Lib = struct {
 var global: ?*Lib = null;
 var global_mutex: sync.Mutex = .{};
 
-pub const Error = error{ LibraryNotFound, UnsupportedRuntime, OutOfMemory };
+pub const Error = error{ LibraryNotFound, UnsupportedRuntime, OtherLibraryLoaded, OutOfMemory };
 
 /// Build the candidate list for diagnostics and probing.
 /// `explicit` may be a file or a directory. Caller frees the result.
@@ -144,7 +217,7 @@ pub fn candidatePaths(
     const appendFileOrDir = struct {
         fn f(g: std.mem.Allocator, l: *std.ArrayList([:0]u8), base: []const u8) !void {
             if (isDir(base)) {
-                try l.append(g, try std.fs.path.joinZ(g, &.{ base, lib_file_name }));
+                try l.append(g, try libraryIn(g, base, lib_file_name));
             } else {
                 try l.append(g, try g.dupeSentinel(u8, base, 0));
             }
@@ -155,7 +228,8 @@ pub fn candidatePaths(
         try appendFileOrDir(gpa, &list, e);
         return try list.toOwnedSlice(gpa);
     }
-    if (getEnv(env_var)) |env_val| {
+    if (try getEnv(gpa, env_var)) |env_val| {
+        defer gpa.free(env_val);
         try appendFileOrDir(gpa, &list, env_val);
         return try list.toOwnedSlice(gpa);
     }
@@ -221,6 +295,7 @@ fn loadRuntime(path: [:0]const u8) error{ LoadFailed, NotUsable, UnsupportedRunt
     lib.* = .{
         .handle = h,
         .path = undefined,
+        .file_id = undefined,
         .refs = 1,
         .createFactory = createFactory,
         .variantInit = undefined,
@@ -237,7 +312,23 @@ fn loadRuntime(path: [:0]const u8) error{ LoadFailed, NotUsable, UnsupportedRunt
         lib.safeArrayUnaccessData = dlsymFn(SafeArrayNoArgFn, h, "SafeArrayUnaccessData") orelse return error.NotUsable;
     }
     lib.path = try process_gpa.dupeSentinel(u8, path, 0);
+    errdefer process_gpa.free(lib.path);
+    lib.file_id = try fileId(process_gpa, path);
     return lib;
+}
+
+/// Whether `path` names the loaded library. The file can be gone by now, then
+/// only the spelling it was loaded with counts.
+fn isLoaded(gpa: std.mem.Allocator, lib: *const Lib, path: [:0]const u8) error{OutOfMemory}!bool {
+    const full = try absolutePath(gpa, path);
+    defer gpa.free(full);
+    // a folder that is gone does not count as one in candidatePaths
+    const inside = try libraryIn(gpa, full, lib_file_name);
+    defer gpa.free(inside);
+    if (std.mem.eql(u8, full, lib.path) or std.mem.eql(u8, inside, lib.path)) return true;
+    const id = try fileId(gpa, path);
+    defer gpa.free(id);
+    return id.len > 0 and std.mem.eql(u8, id, lib.file_id);
 }
 
 /// Append the system loader's reason for the last failed dlopenAbs.
@@ -252,6 +343,9 @@ fn appendLoadError(gpa: std.mem.Allocator, list: *std.ArrayList(u8)) !void {
 /// time. On failure `diagnostics` (optional) receives a newline-separated
 /// list of every path tried, with the reason if a file was there (caller
 /// frees).
+///
+/// A process uses one library. Once it is loaded, a different `explicit` one
+/// is an error, and `diagnostics` receives the path in use.
 pub fn acquire(
     gpa: std.mem.Allocator,
     explicit: ?[]const u8,
@@ -261,13 +355,22 @@ pub fn acquire(
     global_mutex.lock();
     defer global_mutex.unlock();
 
-    if (global) |lib| {
+    if (global) |lib| if (explicit == null) {
         lib.refs += 1;
         return lib;
-    }
+    };
 
     const paths = candidatePaths(gpa, explicit, plugin_dir) catch return error.OutOfMemory;
     defer freeCandidates(gpa, paths);
+
+    if (global) |lib| {
+        if (!try isLoaded(gpa, lib, paths[0])) {
+            if (diagnostics) |d| d.* = gpa.dupe(u8, lib.path) catch null;
+            return error.OtherLibraryLoaded;
+        }
+        lib.refs += 1;
+        return lib;
+    }
 
     var tried: std.ArrayList(u8) = .empty;
     defer tried.deinit(gpa);
@@ -275,7 +378,10 @@ pub fn acquire(
     for (paths) |p| {
         try tried.appendSlice(gpa, p);
         if (pathExists(p)) {
-            if (loadRuntime(p)) |lib| {
+            // dlopen looks up a bare name in the system folders instead
+            const full = try absolutePath(gpa, p);
+            defer gpa.free(full);
+            if (loadRuntime(full)) |lib| {
                 global = lib;
                 return lib;
             } else |e| switch (e) {
@@ -309,6 +415,21 @@ test "candidate paths: explicit file wins" {
     defer freeCandidates(gpa, paths);
     try std.testing.expectEqual(@as(usize, 1), paths.len);
     try std.testing.expectEqualStrings("/nonexistent/libFoo.so", paths[0]);
+}
+
+test "library inside a folder or inside the macOS framework itself" {
+    const gpa = std.testing.allocator;
+    const framework = "Braw.framework/Braw";
+    for ([_][3][]const u8{
+        .{ "/libs", "libBraw.so", "/libs/libBraw.so" },
+        .{ "/libs", framework, "/libs/Braw.framework/Braw" },
+        .{ "/libs/Braw.framework", framework, "/libs/Braw.framework/Braw" },
+        .{ "Braw.framework/", framework, "Braw.framework/Braw" },
+    }) |case| {
+        const path = try libraryIn(gpa, case[0], case[1]);
+        defer gpa.free(path);
+        try std.testing.expectEqualStrings(case[2], path);
+    }
 }
 
 test "candidate paths: per-os deps dir first, then pip libs, then fallbacks" {

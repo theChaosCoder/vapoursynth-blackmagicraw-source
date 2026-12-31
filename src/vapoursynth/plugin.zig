@@ -419,6 +419,7 @@ fn sourceCreate(in_map: ?*const vs.Map, out_map: ?*vs.Map, user_data: ?*anyopaqu
         return;
     } else 0;
     const collect_all = map_in.get(bool, "allmetaprops") orelse false;
+    const repeat_dropped = map_in.get(bool, "repeatdropped") orelse false;
     const libpath = getString(map_in, "libpath");
 
     var pipeline: core_mod.decoder.Pipeline = .cpu;
@@ -436,6 +437,7 @@ fn sourceCreate(in_map: ?*const vs.Map, out_map: ?*vs.Map, user_data: ?*anyopaqu
         .depth = depth,
         .scale = scale,
         .collect_all_meta = collect_all,
+        .repeat_dropped = repeat_dropped,
         .frame_overrides = frame_overrides,
         .clip_overrides = clip_overrides,
     }) orelse return;
@@ -515,7 +517,7 @@ export fn VapourSynthPluginInit2(plugin: *vs.Plugin, vspapi: *const vs.PLUGINAPI
             "gamma:data:opt;gamut:data:opt;colorscience:int:opt;" ++
             "highlightrecovery:int:opt;gamutcompression:int:opt;" ++
             "allmetaprops:int:opt;threads:int:opt;libpath:data:opt;" ++
-            "lut:int:opt;",
+            "lut:int:opt;repeatdropped:int:opt;",
         "clip:vnode;",
         sourceCreate,
     );

@@ -51,6 +51,7 @@ audio = core.braw.AudioSource(source="clip.braw")
 
 ```
 BRAWSource("clip.braw", bitdepth=32)                 # AviSynth, audio attached
+Prefetch(4)                                          # decodes 4 frames in parallel
 ```
 
 Parameters (both frameworks):
@@ -66,8 +67,9 @@ Parameters (both frameworks):
 | `highlightrecovery, gamutcompression` | processing toggles |
 | `allmetaprops` | expose the remaining metadata as `BRAW_<key>` frame props, except 3D LUT data |
 | `threads` | CPU decode threads (`SetCPUThreads`); 0 = all hardware threads. Lower it to leave cores free for downstream filters — the BRAW decoder otherwise saturates every core |
-| `libpath` | Blackmagic RAW library file or directory |
+| `libpath` | Blackmagic RAW library file or directory. A process uses only one; naming a different one later is an error |
 | `lut` | apply the 3D LUT of the clip or sidecar (default true) |
+| `repeatdropped` | for a frame the camera dropped, return the frame before it, with its metadata and `BRAWDroppedFrame=1`. Default false: such a frame is an error |
 
 Defaults decode "as shot": camera metadata plus an auto-applied
 `<clipname>.sidecar` next to the file (reported via the
@@ -84,8 +86,8 @@ Frame props: `_DurationNum/Den`, `_AbsoluteTime`, `_Matrix`, `_Range` (AviSynth:
 camera/clip info as `BRAW*`. These describe the recording and its sidecar, not
 your parameters. Only `_Transfer`, `_Primaries` and the lens props below
 follow the parameters. Inspect everything with
-`braw-probe --frame 0 --list-attrs --all-meta clip.braw` (built by
-`zig build` into `zig-out/bin/`; not part of the release packages).
+`braw-probe --libpath <runtime> --frame 0 --list-attrs --all-meta clip.braw`
+(built by `zig build` into `zig-out/bin/`; not part of the release packages).
 
 The SDK 6 lens-correction status is exposed by default in both frameworks:
 

@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Added
+- `repeatdropped=True` returns the frame before one the camera dropped and marks
+  it with `BRAWDroppedFrame=1`. By default such a frame is still an error.
 - `lut=False` decodes without the clip's 3D LUT.
 - Frame props `BRAWLensShadingEnabled`, `BRAWLensDistortionCorrectionEnabled`
   and `BRAWLensChromaticAberrationCorrectionEnabled`.
@@ -17,6 +19,9 @@
 - Open clips share one decoder. Scripts with many clips need far less RAM and
   GPU memory. Interleaved full-size clips are about 15 % slower with `cuda`.
 - GPU decoding needs less memory with many threads.
+- AviSynth+: `Prefetch` decodes frames in parallel, about 40 % faster at full size.
+- A `libpath` that differs from the library already in use is an error. It was
+  ignored.
 - Half float on the CPU is about twice as fast in Linux and Windows builds
   without `-v3`.
 - `allmetaprops` leaves out the 3D LUT data. It took megabytes per frame.
@@ -36,10 +41,13 @@
 - VapourSynth R74+ no longer tries to load the runtime from the release zips as
   plugins.
 - "Failed to open" errors keep the reason when paths are long.
+- `libpath` accepts a plain file name and, on macOS, the framework itself.
 - Windows: `BRAWSidecarAttached` was always 0.
 - Windows: find the runtime of Blackmagic RAW Player, Speed Test and SDK.
 - Windows: load GPU driver libraries only from the system folder.
+- Windows: `BRAW_LIBRARY` accepts non-ASCII paths.
 - AviSynth+: accept umlauts in paths of ANSI scripts.
+- AviSynth+: an empty string counts as not given, like in VapourSynth.
 - AviSynth+ 3.7.4/3.7.5: calls could reach another C plugin.
 - Add missing license notices for Zig, musl and mingw-w64.
 - The wheel metadata names all licenses. Image and link in the README work on PyPI.

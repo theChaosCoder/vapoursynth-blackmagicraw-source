@@ -49,9 +49,11 @@ fn argAt(args: Val, i: usize) Val {
     return v;
 }
 
+/// String argument; an empty string counts as not given.
 fn asStr(v: Val) ?[]const u8 {
     if (v.type != 's' or v.d.string == null) return null;
-    return std.mem.span(@as([*:0]const u8, @ptrCast(v.d.string)));
+    const s = std.mem.span(@as([*:0]const u8, @ptrCast(v.d.string)));
+    return if (s.len == 0) null else s;
 }
 
 fn asInt(v: Val) ?i64 {
@@ -212,6 +214,14 @@ fn getParity(fi: [*c]FI, n: c_int) callconv(.c) c_int {
     return 0;
 }
 
+/// getFrame is thread-safe, so let Prefetch run it in parallel. AviSynth+
+/// before 3.7.6 shares `error` between the threads: if a frame fails, the
+/// message can show up at another frame or, very rarely, get lost, which
+/// crashes the host.
+fn setCacheHints(_: [*c]FI, hint: c_int, _: c_int) callconv(.c) c_int {
+    return if (hint == c.AVS_CACHE_GET_MTMODE) c.AVS_MT_NICE_FILTER else 0;
+}
+
 fn getAudio(fi_opt: [*c]FI, buf_opt: ?*anyopaque, start: i64, count: i64) callconv(.c) c_int {
     const fi: *FI = fi_opt;
     const d: *FilterData = @ptrCast(@alignCast(fi.user_data));
@@ -270,11 +280,12 @@ const arg_allmetaprops = 14;
 const arg_threads = 15;
 const arg_libpath = 16;
 const arg_lut = 17;
+const arg_repeatdropped = 18;
 
 const params_string =
     "s[bitdepth]i[fp]b[audio]b[scale]i[kelvin]i[tint]i[exposure]f[iso]i" ++
     "[gamma]s[gamut]s[colorscience]i[highlightrecovery]b[gamutcompression]b" ++
-    "[allmetaprops]b[threads]i[libpath]s[lut]b";
+    "[allmetaprops]b[threads]i[libpath]s[lut]b[repeatdropped]b";
 
 const win = struct {
     const CP_ACP: c_uint = 0;
@@ -369,6 +380,7 @@ fn createBRAWSource(env: ?*Env, args: Val, user_data: ?*anyopaque) callconv(.c) 
     ) catch |e| return errorVal(env, override_err_msg(e));
 
     const collect_all = asBool(argAt(args, arg_allmetaprops)) orelse false;
+    const repeat_dropped = asBool(argAt(args, arg_repeatdropped)) orelse false;
     const threads: u32 = if (asInt(argAt(args, arg_threads))) |t| std.math.cast(u32, t) orelse
         return errorVal(env, "BRAWSource: threads must be >= 0") else 0;
 
@@ -392,6 +404,7 @@ fn createBRAWSource(env: ?*Env, args: Val, user_data: ?*anyopaque) callconv(.c) 
         .depth = depth,
         .scale = scale,
         .collect_all_meta = collect_all,
+        .repeat_dropped = repeat_dropped,
         .frame_overrides = frame_overrides,
         .clip_overrides = clip_overrides,
     }, &err_detail) catch |e| {
@@ -474,6 +487,7 @@ fn createBRAWSource(env: ?*Env, args: Val, user_data: ?*anyopaque) callconv(.c) 
     f.user_data = d;
     f.get_frame = &getFrame;
     f.get_parity = &getParity;
+    f.set_cache_hints = &setCacheHints;
     f.free_filter = &freeFilter;
     if (f.vi.audio_samples_per_second != 0) {
         f.get_audio = &getAudio;

@@ -41,12 +41,12 @@ WIN_ZIP="$SRC/Blackmagic_RAW_Windows_$SDK_VERSION.zip"
 
 # Authenticate the release inputs: everything extracted here ends up inside
 # the shipped wheels/zips, so a swapped or corrupted archive must not pass
-# silently. The manifest pins the exact SDK 6.1 downloads this repo builds
-# against; BRAW_SDK_SKIP_VERIFY=1 bypasses it for other SDK versions.
+# silently. The manifest pins the exact SDK downloads this repo builds
+# against. For another SDK version change SDK_VERSION and the manifest.
 MANIFEST="$REPO/tools/sdk-manifest.sha256"
 if [ "${BRAW_SDK_SKIP_VERIFY:-0}" != "1" ]; then
     (cd "$SRC" && sha256sum -c "$MANIFEST" --strict) || {
-        echo "error: SDK archive checksum mismatch (set BRAW_SDK_SKIP_VERIFY=1 to override for a different SDK version)" >&2
+        echo "error: SDK archive checksum mismatch (set BRAW_SDK_SKIP_VERIFY=1 to use these files anyway)" >&2
         exit 1
     }
 fi

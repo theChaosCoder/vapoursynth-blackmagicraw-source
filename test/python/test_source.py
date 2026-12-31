@@ -14,7 +14,10 @@ import os
 import random
 import re
 import statistics
+import struct
+import subprocess
 import sys
+import tempfile
 from fractions import Fraction
 from pathlib import Path
 
@@ -54,6 +57,20 @@ def open_clip(path, **kw):
     return core.braw.Source(source=str(path), libpath=str(LIBPATH), **kw)
 
 
+def uncached(clip):
+    """Every request must reach the decoder, not the cache."""
+    clip.std.SetVideoCache(mode=0)
+    return clip
+
+
+def run_snippet(code, **kw):
+    """Run code in a new process. The library stays loaded in this one."""
+    env = {k: v for k, v in os.environ.items() if k != "BRAW_LIBRARY"}
+    env.update(kw.pop("env", {}))
+    head = f"import vapoursynth as vs\nvs.core.std.LoadPlugin(path={str(PLUGIN)!r})\nsample = {str(SDK_SAMPLE)!r}\n"
+    return subprocess.run([sys.executable, "-c", head + code], capture_output=True, text=True, env=env, **kw)
+
+
 def test_version():
     zon = (REPO / "build.zig.zon").read_text()
     major, minor = re.search(r'\.version = "(\d+)\.(\d+)\.', zon).groups()
@@ -91,6 +108,7 @@ def test_portrait_ntsc_and_random_access():
     check(clip.num_frames == 99, f"num_frames {clip.num_frames}")
 
     # determinism: same frame decoded twice is identical
+    uncached(clip)
     d1 = frame_digest(clip.get_frame(42))
     d2 = frame_digest(clip.get_frame(42))
     check(d1 == d2, "determinism frame 42")
@@ -182,9 +200,6 @@ def test_scale():
 
 def test_oracle_byte_exact():
     """Byte-compare plugin output against an independent SDK decode."""
-    import subprocess
-    import tempfile
-
     oracle = REPO / "test/oracle/bin/dump_frame"
     env = dict(os.environ, BRAW_LIBRARY=str(LIBPATH))
 
@@ -220,9 +235,6 @@ def test_oracle_byte_exact():
 
 
 def test_audio():
-    import subprocess
-    import tempfile
-
     clip = core.braw.AudioSource(source=str(SDK_SAMPLE), libpath=str(LIBPATH))
     check(clip.sample_rate == 48000, f"sample rate {clip.sample_rate}")
     check(clip.bits_per_sample == 24, f"bits {clip.bits_per_sample}")
@@ -332,8 +344,6 @@ def test_lut():
 
 def test_sidecar_errors():
     """Problems in the sidecar are reported in a frame prop and in the log."""
-    import tempfile
-
     many = ",\n".join(f'"key{i}": 1' for i in range(30))
     cases = {
         "good": ('{\n"viewing_gamma": "Rec.709"\n}', 1, None),
@@ -390,9 +400,6 @@ def test_shared_codec():
 
 def test_unusable_library():
     """A library that cannot be used must not block a later, good one."""
-    import subprocess
-    import tempfile
-
     with tempfile.TemporaryDirectory() as tmp:
         broken = Path(tmp, "libBlackmagicRawAPI.so")
         broken.write_text("not a library")
@@ -432,14 +439,57 @@ def test_unusable_library():
               f"unusable library, {name} (stderr: {res.stderr.strip()[-600:]})")
 
 
+def test_library_paths():
+    """All spellings of the library work. A process keeps to one library."""
+    good = LIBPATH.resolve()
+    with tempfile.TemporaryDirectory() as tmp:
+        link = Path(tmp, "link")
+        link.symlink_to(good, target_is_directory=True)
+        copy = Path(tmp, "copy")
+        copy.mkdir()
+        (copy / "libBlackmagicRawAPI.so").write_bytes((good / "libBlackmagicRawAPI.so").read_bytes())
+        bare = run_snippet("vs.core.braw.Source(sample, libpath='libBlackmagicRawAPI.so').get_frame(0)", cwd=good)
+        env = run_snippet("vs.core.braw.Source(sample).get_frame(0)", cwd=good.parent, env={"BRAW_LIBRARY": good.name})
+        same = run_snippet(
+            "import os\n"
+            "vs.core.braw.Source(sample, libpath='.')\n"
+            "os.chdir('/')\n"
+            f"for path in {str(good)!r}, {str(good / 'libBlackmagicRawAPI.so')!r}, {str(link)!r}, '':\n"
+            "    vs.core.braw.Source(sample, libpath=path)\n"
+            f"for path in {str(copy)!r}, '/nonexistent':\n"
+            "    for source in vs.core.braw.Source, vs.core.braw.AudioSource:\n"
+            "        try:\n"
+            "            source(sample, libpath=path)\n"
+            "        except vs.Error as e:\n"
+            f"            assert 'OtherLibraryLoaded' in str(e) and {str(good)!r} in str(e), e\n"
+            "        else:\n"
+            "            raise AssertionError(path)\n", cwd=good)
+        # the library in use stays valid if its folder moves or a link changes
+        moved = run_snippet(
+            "import os\n"
+            f"os.chdir({tmp!r})\n"
+            "vs.core.braw.Source(sample, libpath='link')\n"
+            "os.remove('link'); os.symlink('copy', 'link')\n"
+            f"for path in 'link', {str(good)!r}:\n"
+            "    vs.core.braw.Source(sample, libpath=path)\n"
+            "try:\n"
+            "    vs.core.braw.Source(sample, libpath='copy')\n"
+            "except vs.Error:\n"
+            "    os.remove('link')\n"
+            "else:\n"
+            "    raise AssertionError('copy')\n"
+            "for path in 'link', 'link/libBlackmagicRawAPI.so', '':\n"
+            "    vs.core.braw.Source(sample, libpath=path).get_frame(0)\n")
+    for name, res in (("bare name", bare), ("BRAW_LIBRARY", env), ("one per process", same), ("moved", moved)):
+        check(res.returncode == 0, f"library paths, {name}: {res.stderr.strip()[-600:]}")
+
+
 def test_plugin_dir_deps_discovery():
     """Without libpath, the runtime is found in <plugindir>/blackmagic_linux_deps.
 
     Runs in a fresh subprocess: the loader caches the library process-wide,
     so discovery can't be exercised after other tests loaded it explicitly.
     """
-    import subprocess
-
     deps_link = PLUGIN.parent / "blackmagic_linux_deps"
     if not deps_link.exists():
         deps_link.symlink_to(LIBPATH.resolve(), target_is_directory=True)
@@ -494,7 +544,10 @@ def gpu_pipeline_check(pipeline):
                 maxdiff = d
     # GPU vs CPU color science: well under 1% of the 16-bit range
     check(maxdiff < 655, f"{pipeline} vs cpu max diff {maxdiff} < 655 (1%)")
+    # they never round exactly alike, so equal pixels mean a CPU decode
+    check(maxdiff > 0, f"{pipeline} decodes on the GPU")
     # determinism on the GPU path too
+    uncached(gpu)
     check(frame_digest(gpu.get_frame(0)) == frame_digest(gpu.get_frame(0)),
           f"{pipeline} determinism")
     shared_codec_check(pipeline)
@@ -508,6 +561,70 @@ def test_opencl_pipeline():
     gpu_pipeline_check("opencl")
 
 
+def with_dropped_frames(source, target, runs):
+    """Copy a clip with new timing: (frame count, duration of each in frames).
+
+    The frames after one with a longer duration count as dropped.
+    """
+    data = bytearray(source.read_bytes())
+    table = struct.pack(">II", 0, len(runs)) + b"".join(struct.pack(">II", n, d * 1001) for n, d in runs)
+    # the video track is the first one, and moov ends the file
+    parents, pos, end = [], 0, len(data)
+    for name in b"moov", b"trak", b"mdia", b"minf", b"stbl", b"stts":
+        while data[pos + 4:pos + 8] != name:
+            pos += int.from_bytes(data[pos:pos + 4], "big")
+        end = pos + int.from_bytes(data[pos:pos + 4], "big")
+        parents.append(pos)
+        pos += 8
+    grow = len(table) - (end - pos)
+    data[pos:end] = table
+    for parent in parents:
+        size = int.from_bytes(data[parent:parent + 4], "big") + grow
+        data[parent:parent + 4] = size.to_bytes(4, "big")
+    target.write_bytes(data)
+
+
+def test_dropped_frames():
+    """A dropped frame is an error, or the frame before it with repeatdropped.
+
+    A damaged frame is always an error.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp, "dropped.braw")
+        # frames 6, 10 and 11 are missing
+        with_dropped_frames(PORTRAIT, path, [(5, 1), (1, 2), (2, 1), (1, 3), (90, 1)])
+        clip, repeat = (uncached(open_clip(path, scale=8, repeatdropped=r)) for r in (False, True))
+        for n in 6, 10, 11:
+            try:
+                clip.get_frame(n)
+                raise AssertionError(f"dropped frame {n} did not fail")
+            except vs.Error as e:
+                check(f"dropped frame {n} (repeatdropped" in str(e), str(e))
+        kept = {n: clip.get_frame(n) for n in (5, 7, 9, 12)}
+        check(len({frame_digest(f) for f in kept.values()}) == 4, "the frames differ")
+        for n, source in ((11, 9), (6, 5), (10, 9), (5, 5), (7, 7), (9, 9), (12, 12)):
+            frame, expected = repeat.get_frame(n), kept[source]
+            check(frame_digest(frame) == frame_digest(expected), f"frame {n} shows {source}")
+            check(frame.props.get("BRAWDroppedFrame") == (1 if n != source else None), f"mark of frame {n}")
+            check(frame.props["BRAWTimecode"] == expected.props["BRAWTimecode"], f"timecode of frame {n}")
+            check(abs(frame.props["_AbsoluteTime"] - n * 1001 / 24000) < 1e-9, f"time of frame {n}")
+
+        # let the 21st recorded frame, now number 23, point behind the end of the file
+        data = bytearray(path.read_bytes())
+        offsets = data.index(b"co64", data.rindex(b"moov")) + 12
+        struct.pack_into(">Q", data, offsets + 20 * 8, 1 << 40)
+        damaged = Path(tmp, "damaged.braw")
+        damaged.write_bytes(data)
+        for r in False, True:
+            clip = open_clip(damaged, scale=8, repeatdropped=r)
+            clip.get_frame(22)
+            try:
+                clip.get_frame(23)
+                raise AssertionError(f"damaged frame did not fail, repeatdropped={r}")
+            except vs.Error as e:
+                check("decode failed for frame 23" in str(e), str(e))
+
+
 def test_no_metadata_leak():
     """Strings and arrays the SDK returns must be freed (glibc only)."""
     class Mallinfo2(ctypes.Structure):
@@ -518,8 +635,7 @@ def test_no_metadata_leak():
     mallinfo2 = ctypes.CDLL(None).mallinfo2
     mallinfo2.restype = Mallinfo2
 
-    clip = open_clip(PORTRAIT, scale=8, allmetaprops=True)
-    clip.std.SetVideoCache(mode=0)  # every request must reach the decoder
+    clip = uncached(open_clip(PORTRAIT, scale=8, allmetaprops=True))
 
     def heap_after(count):
         for n in range(count):
@@ -567,7 +683,8 @@ def main():
     if SDK_SAMPLE.exists() and LIBPATH.exists():
         tests += [test_version, test_sdk_sample, test_formats, test_scale, test_errors,
                   test_processing_overrides, test_lut, test_lens_correction_props,
-                  test_sidecar_errors, test_shared_codec, test_unusable_library, test_plugin_dir_deps_discovery]
+                  test_sidecar_errors, test_shared_codec, test_unusable_library, test_library_paths,
+                  test_plugin_dir_deps_discovery]
         if (REPO / "test/oracle/bin/dump_frame").exists():
             tests += [test_oracle_byte_exact, test_audio]
         else:
@@ -577,7 +694,7 @@ def main():
         print("SKIP: SDK sample/runtime missing (run tools/extract-sdk.sh)")
         skipped += 1
     if PORTRAIT.exists() and LIBPATH.exists():
-        tests += [test_portrait_ntsc_and_random_access, test_no_metadata_leak,
+        tests += [test_portrait_ntsc_and_random_access, test_dropped_frames, test_no_metadata_leak,
                   test_cuda_pipeline, test_opencl_pipeline]
     else:
         print("SKIP: Portrait sample missing (run tools/extract-sdk.sh --samples)")
