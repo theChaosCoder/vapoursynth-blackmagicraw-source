@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 — 2026-12-31
 
 ### Added
 - `repeatdropped=True` returns the frame before one the camera dropped and marks
