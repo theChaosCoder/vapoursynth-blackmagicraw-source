@@ -3,6 +3,7 @@
 const std = @import("std");
 const vapoursynth = @import("vapoursynth");
 const core_mod = @import("core");
+const build_options = @import("build_options");
 
 const vs = vapoursynth.vapoursynth4;
 const vsc = vapoursynth.vsconstants;
@@ -505,7 +506,7 @@ export fn VapourSynthPluginInit2(plugin: *vs.Plugin, vspapi: *const vs.PLUGINAPI
         plugin_id,
         "braw",
         "Blackmagic RAW source",
-        .{ .major = 0, .minor = 5, .patch = 0 },
+        .{ .major = build_options.version_major, .minor = build_options.version_minor, .patch = build_options.version_patch },
     );
     p.function(
         "Source",

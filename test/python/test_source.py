@@ -12,6 +12,7 @@ import ctypes
 import hashlib
 import os
 import random
+import re
 import statistics
 import sys
 from fractions import Fraction
@@ -26,6 +27,7 @@ PORTRAIT = (
     / "third_party/samples/Blackmagic_RAW_Note_Suwanchote_Wedding_Portrait/A054_08251201_C159.braw"
 )
 
+import numpy as np
 import vapoursynth as vs
 
 core = vs.core
@@ -50,6 +52,12 @@ def frame_digest(frame):
 
 def open_clip(path, **kw):
     return core.braw.Source(source=str(path), libpath=str(LIBPATH), **kw)
+
+
+def test_version():
+    zon = (REPO / "build.zig.zon").read_text()
+    major, minor = re.search(r'\.version = "(\d+)\.(\d+)\.', zon).groups()
+    check(core.braw.version == (int(major), int(minor)), f"plugin version {core.braw.version}")
 
 
 def test_sdk_sample():
@@ -142,7 +150,11 @@ def test_formats():
 
     cliph = open_clip(SDK_SAMPLE, bitdepth=16, fp=True)
     check(cliph.format.id == vs.RGBH, "bitdepth=16 fp -> RGBH")
-    cliph.get_frame(0)
+    # numpy rounds half to even, like the plugin
+    half, single = cliph.get_frame(0), clipf.get_frame(0)
+    for p in range(3):
+        check(np.array_equal(np.asarray(half[p]), np.asarray(single[p]).astype(np.float16)),
+              f"half float matches rounded float, plane {p}")
 
     # automatic: 16-bit int normally, 32-bit float for Linear gamma
     check(open_clip(SDK_SAMPLE).format.id == vs.RGB48, "auto -> RGB48")
@@ -272,6 +284,19 @@ def test_processing_overrides():
     except vs.Error as e:
         check("gamma" in str(e), "invalid gamma error names the parameter")
 
+    # values outside the clip's limits too, naming the valid ones
+    for kw, valid in ((dict(iso=801), "'iso' must be one of 200, 250,"),
+                      (dict(kelvin=1999), "'kelvin' must be between 2000 and 50000"),
+                      (dict(tint=151), "'tint' must be between -150 and 150"),
+                      (dict(exposure=6.0), "'exposure' must be between -5 and 5"),
+                      (dict(exposure=1e300), "'exposure' must be between -5 and 5")):
+        try:
+            open_clip(SDK_SAMPLE, **kw)
+            raise AssertionError(f"expected error for {kw}")
+        except vs.Error as e:
+            check(valid in str(e), f"{kw}: {e}")
+    open_clip(SDK_SAMPLE, kelvin=2000, tint=150, exposure=5.0, iso=200).get_frame(0)
+
     # CICP tagging: standard spaces get _Transfer/_Primaries, native BM none
     p709 = open_clip(SDK_SAMPLE, gamma="Rec.709", gamut="Rec.709", lut=False).get_frame(0).props
     check(p709["_Transfer"] == 1 and p709["_Primaries"] == 1, "709 decode tagged 1/1")
@@ -296,6 +321,10 @@ def test_lut():
           "no color tags with LUT")
     check(off.props["_Transfer"] == 8 and off.props["_Primaries"] == 1,
           "linear/709 tagged without LUT")
+    # allmetaprops names the LUT but leaves out its data
+    props = open_clip(SDK_SAMPLE, scale=8, allmetaprops=True).get_frame(0).props
+    check("BRAW_post_3dlut_embedded_name" in props and "BRAW_post_3dlut_embedded_data" not in props,
+          "no LUT data in the props")
     for value in (True, False):
         props = open_clip(SDK_SAMPLE, lut=value).get_frame(0).props
         check("_Transfer" not in props, f"native spaces stay untagged, lut={value}")
@@ -480,7 +509,7 @@ def test_opencl_pipeline():
 
 
 def test_no_metadata_leak():
-    """Strings and arrays the SDK returns per frame must be freed (glibc only)."""
+    """Strings and arrays the SDK returns must be freed (glibc only)."""
     class Mallinfo2(ctypes.Structure):
         _fields_ = [(n, ctypes.c_size_t) for n in (
             "arena", "ordblks", "smblks", "hblks", "hblkhd",
@@ -504,6 +533,19 @@ def test_no_metadata_leak():
     growth = statistics.median(b - a for a, b in zip(levels, levels[1:])) / 50
     check(growth < 400, f"heap grows by {growth:.0f} bytes per frame")
 
+    def heap_after_failed_opens(count):
+        for _ in range(count):
+            try:
+                open_clip(PORTRAIT, kelvin=1)
+            except vs.Error:
+                pass
+        return mallinfo2().uordblks
+
+    heap_after_failed_opens(20)
+    levels = [heap_after_failed_opens(10) for _ in range(9)]
+    growth = statistics.median(b - a for a, b in zip(levels, levels[1:])) / 10
+    check(growth < 400, f"heap grows by {growth:.0f} bytes per failed open")
+
 
 def test_errors():
     try:
@@ -523,7 +565,7 @@ def main():
 
     tests = []
     if SDK_SAMPLE.exists() and LIBPATH.exists():
-        tests += [test_sdk_sample, test_formats, test_scale, test_errors,
+        tests += [test_version, test_sdk_sample, test_formats, test_scale, test_errors,
                   test_processing_overrides, test_lut, test_lens_correction_props,
                   test_sidecar_errors, test_shared_codec, test_unusable_library, test_plugin_dir_deps_discovery]
         if (REPO / "test/oracle/bin/dump_frame").exists():

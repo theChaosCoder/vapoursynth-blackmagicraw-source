@@ -7,6 +7,7 @@
 //! interleaved RGBA and is de-interleaved into R, G, B. Plane order is R, G, B.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const api = @import("braw/api.zig");
 
 pub const Depth = enum {
@@ -127,6 +128,40 @@ pub fn copyImage(fmt: api.ResourceFormat, src: [*]const u8, src_size: u64, dst: 
     }
 }
 
+/// Without F16C, @floatCast to f16 is a slow library call per sample.
+const slow_f16 = builtin.cpu.arch == .x86_64 and !builtin.cpu.has(.x86, .f16c);
+
+/// Same result as @floatCast (round to nearest even), in integer steps that
+/// SSE2 has. Method: Fabian Giesen, float_to_half_SSE2.
+fn narrowF16(comptime n: usize, v: @Vector(n, f32)) @Vector(n, u16) {
+    const U = @Vector(n, u32);
+    const all = struct {
+        inline fn f(x: u32) U {
+            return @splat(x);
+        }
+    }.f;
+    const sh = struct {
+        inline fn f(x: u5) @Vector(n, u5) {
+            return @splat(x);
+        }
+    }.f;
+    const bits: U = @bitCast(v);
+    const abs = bits & all(0x7fff_ffff);
+
+    // Subnormal result: adding 0.5 lets the FPU round the mantissa.
+    const half: @Vector(n, f32) = @splat(0.5);
+    const subnormal = @as(U, @bitCast(@as(@Vector(n, f32), @bitCast(abs)) + half)) -% all(0x3f00_0000);
+    // Normal result: rebias the exponent, round to nearest, ties to even.
+    const odd = (abs >> sh(13)) & all(1);
+    const normal = (abs -% all((127 - 15) << 23) +% all(0xfff) +% odd) >> sh(13);
+    const nan = all(0x7e00) | ((abs >> sh(13)) & all(0x3ff));
+
+    var out = @select(u32, abs < all((127 - 14) << 23), subnormal, normal);
+    out = @select(u32, abs >= all((127 + 16) << 23), all(0x7c00), out);
+    out = @select(u32, abs > all(0x7f80_0000), nan, out);
+    return @truncate(out | ((bits >> sh(16)) & all(0x8000)));
+}
+
 inline fn convert(comptime Src: type, comptime Dst: type, v: Src) Dst {
     return if (Src == Dst) v else @floatCast(v);
 }
@@ -155,6 +190,13 @@ fn copyPlanar(comptime Src: type, comptime Dst: type, src_raw: [*]const u8, dst:
             } else {
                 const out: [*]align(1) Dst = @ptrCast(dp + y * stride);
                 var x: usize = 0;
+                if (slow_f16 and Src == f32 and Dst == f16) {
+                    const n = 8;
+                    while (x + n <= w) : (x += n) {
+                        const v: @Vector(n, f32) = @as(*align(1) const [n]f32, @ptrCast(row + x)).*;
+                        @as(*align(1) [n]u16, @ptrCast(out + x)).* = narrowF16(n, v);
+                    }
+                }
                 while (x < w) : (x += 1) {
                     out[x] = convert(Src, Dst, row[x]);
                 }
@@ -345,6 +387,25 @@ test "f32 planar narrows to f16 destination" {
     const b: f16 = @bitCast(bufs[2][0]);
     try std.testing.expectEqual(@as(f16, 0.25), r);
     try std.testing.expectEqual(@as(f16, 1.0), b);
+}
+
+test "narrowF16 matches @floatCast" {
+    // Every f16 value, the midpoint to the next one and the f32 neighbours of
+    // both. Widened f16 values cover subnormals, infinity and NaN.
+    var half: u32 = 0;
+    while (half < 0x10000) : (half += 1) {
+        const exact: u32 = @bitCast(@as(f32, @as(f16, @bitCast(@as(u16, @truncate(half))))));
+        const in = [8]u32{
+            exact,           exact -% 1,      exact +% 1,           exact +% 0x1000,
+            exact +% 0x0fff, exact +% 0x1001, exact +% 0x007f_ffff, half,
+        };
+        const got: [8]u16 = narrowF16(8, @bitCast(in));
+        for (in, got) |i, g| {
+            const want: u16 = @bitCast(@as(f16, @floatCast(@as(f32, @bitCast(i)))));
+            if (want != g) std.debug.print("input 0x{x}\n", .{i});
+            try std.testing.expectEqual(want, g);
+        }
+    }
 }
 
 test "f32 planar copy" {

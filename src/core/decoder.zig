@@ -65,6 +65,30 @@ pub const FrameOverrides = struct {
         return self.kelvin != null or self.tint != null or
             self.exposure != null or self.iso != null;
     }
+
+    const Entry = struct {
+        name: []const u8,
+        attr: api.FrameProcessingAttribute,
+        value: api.Variant,
+        fail_stage: []const u8,
+    };
+
+    /// Set every override on `fa`. Returns the first one the SDK rejects.
+    fn apply(self: FrameOverrides, fa: *api.IBlackmagicRawFrameProcessingAttributes) ?struct { entry: Entry, hr: api.HRESULT } {
+        const entries = [_]?Entry{
+            if (self.kelvin) |v| .{ .name = "kelvin", .attr = .white_balance_kelvin, .value = api.variantU32(v), .fail_stage = "apply 'kelvin'" } else null,
+            if (self.tint) |v| .{ .name = "tint", .attr = .white_balance_tint, .value = api.variantI16(v), .fail_stage = "apply 'tint'" } else null,
+            if (self.exposure) |v| .{ .name = "exposure", .attr = .exposure, .value = api.variantF32(v), .fail_stage = "apply 'exposure'" } else null,
+            if (self.iso) |v| .{ .name = "iso", .attr = .iso, .value = api.variantU32(v), .fail_stage = "apply 'iso'" } else null,
+        };
+        for (entries) |maybe| {
+            const entry = maybe orelse continue;
+            var v = entry.value;
+            const hr = fa.v.setFrameAttribute(fa, entry.attr, &v);
+            if (hr != api.S_OK) return .{ .entry = entry, .hr = hr };
+        }
+        return null;
+    }
 };
 
 pub const ClipOverrides = struct {
@@ -91,11 +115,8 @@ pub const OverrideError = error{
 };
 
 /// Build FrameOverrides from raw host parameters with range validation —
-/// shared by both adapters so limits live in exactly one place. Domain
-/// checks happen here so bad values fail at open with a clear message,
-/// not at the first frame with a generic SDK hresult: kelvin/iso are
-/// 1-based (0 would be rejected by the SDK per frame), exposure must be
-/// finite (NaN/inf poison the processing attributes).
+/// shared by both adapters so limits live in exactly one place. The limits
+/// of the clip itself are checked at open (checkFrameOverrides).
 pub fn frameOverridesFromParams(kelvin: ?i64, tint: ?i64, exposure: ?f64, iso: ?i64) OverrideError!FrameOverrides {
     var o: FrameOverrides = .{};
     if (kelvin) |v| {
@@ -377,8 +398,11 @@ fn cbReadComplete(_: *anyopaque, job: *api.IBlackmagicRawJob, hr: api.HRESULT, f
     if (fhr != api.S_OK) return failAndSignal(req, fhr, "set resource format");
 
     if (req.decoder.frame_overrides.any()) {
-        req.frame_attrs = buildFrameAttrs(req.decoder, frame) catch
-            return failAndSignal(req, api.E_FAIL, "apply frame processing overrides");
+        const chr = frame.v.cloneFrameProcessingAttributes(frame, &req.frame_attrs);
+        const fa = req.frame_attrs orelse
+            return failAndSignal(req, if (chr != api.S_OK) chr else api.E_FAIL, "get frame attributes");
+        if (req.decoder.frame_overrides.apply(fa)) |rejected|
+            return failAndSignal(req, rejected.hr, rejected.entry.fail_stage);
     }
 
     var decode_job: ?*api.IBlackmagicRawJob = null;
@@ -619,7 +643,7 @@ fn dispatchMeta(
         try curated.append(gpa, name, mv.*);
         return true;
     }
-    if (collect_all) {
+    if (collect_all and !meta.isLutData(key)) {
         var namebuf: [128]u8 = undefined;
         const pname = std.fmt.bufPrint(&namebuf, "BRAW_{s}", .{key}) catch key;
         try all.append(gpa, pname, mv.*);
@@ -686,29 +710,6 @@ fn harvestFrameMeta(req: *Request, frame: *api.IBlackmagicRawFrame) void {
     iterateMetadata(req.decoder.lib, gpa, it, req, frameMetaHandler) catch {
         req.oom = true;
     };
-}
-
-fn setFrameAttr(
-    fa: *api.IBlackmagicRawFrameProcessingAttributes,
-    attr: api.FrameProcessingAttribute,
-    value: api.Variant,
-) error{AttrFailed}!void {
-    var v = value;
-    if (fa.v.setFrameAttribute(fa, attr, &v) != api.S_OK) return error.AttrFailed;
-}
-
-fn buildFrameAttrs(d: *Decoder, frame: *api.IBlackmagicRawFrame) !*api.IBlackmagicRawFrameProcessingAttributes {
-    var fa_opt: ?*api.IBlackmagicRawFrameProcessingAttributes = null;
-    if (frame.v.cloneFrameProcessingAttributes(frame, &fa_opt) != api.S_OK) return error.AttrFailed;
-    const fa = fa_opt orelse return error.AttrFailed;
-    errdefer api.release(fa);
-
-    const o = d.frame_overrides;
-    if (o.kelvin) |k| try setFrameAttr(fa, .white_balance_kelvin, api.variantU32(k));
-    if (o.tint) |t| try setFrameAttr(fa, .white_balance_tint, api.variantI16(t));
-    if (o.exposure) |e| try setFrameAttr(fa, .exposure, api.variantF32(e));
-    if (o.iso) |i| try setFrameAttr(fa, .iso, api.variantU32(i));
-    return fa;
 }
 
 // ---------------------------------------------------------------------------
@@ -841,7 +842,12 @@ pub const Decoder = struct {
             self.applyClipOverrides(opts.clip_overrides, err_detail) catch |e| return e;
         }
 
-        try self.collectClipInfo(opts);
+        errdefer {
+            if (self.camera_type.len > 0) gpa.free(self.camera_type);
+            self.clip_props.deinit(gpa);
+            self.clip_props_all.deinit(gpa);
+        }
+        try self.collectClipInfo(opts, err_detail);
         if (try report.finish()) |text| try self.clip_props.append(gpa, sidecar_error_prop, .{ .string = text });
         return self;
     }
@@ -976,7 +982,53 @@ pub const Decoder = struct {
         };
     }
 
-    fn collectClipInfo(self: *Decoder, opts: OpenOptions) OpenError!void {
+    /// Let frame 0 check the frame overrides, so that a bad value fails at open
+    /// and the message names the valid ones.
+    fn checkFrameOverrides(self: *Decoder, frame: *api.IBlackmagicRawFrame, err_detail: *?[]u8) error{InvalidProcessingAttribute}!void {
+        if (!self.frame_overrides.any()) return;
+        var fa_opt: ?*api.IBlackmagicRawFrameProcessingAttributes = null;
+        _ = frame.v.cloneFrameProcessingAttributes(frame, &fa_opt);
+        const fa = fa_opt orelse return;
+        defer api.release(fa);
+        const rejected = self.frame_overrides.apply(fa) orelse return;
+        err_detail.* = self.describeRejected(fa, rejected.entry) catch null;
+        return error.InvalidProcessingAttribute;
+    }
+
+    fn describeRejected(self: *Decoder, fa: *api.IBlackmagicRawFrameProcessingAttributes, entry: FrameOverrides.Entry) ![]u8 {
+        const gpa = self.gpa;
+        var text: std.ArrayList(u8) = .empty;
+        errdefer text.deinit(gpa);
+        if (entry.attr == .iso) {
+            // GetISOList has only the values for the gain of the recording, but
+            // the SDK accepts more. So try every value.
+            for (1..102_401) |iso| {
+                var v = api.variantU32(@intCast(iso));
+                if (fa.v.setFrameAttribute(fa, .iso, &v) != api.S_OK) continue;
+                try text.print(gpa, "{s} {d}", .{ if (text.items.len == 0) "'iso' must be one of" else ",", iso });
+            }
+            if (text.items.len > 0) try text.appendSlice(gpa, " for this clip");
+        } else {
+            var read_only = api.FALSE;
+            var min: api.Variant = .empty;
+            var max: api.Variant = .empty;
+            variant.variantInit(self.lib, &min);
+            defer variant.variantClear(self.lib, &min);
+            variant.variantInit(self.lib, &max);
+            defer variant.variantClear(self.lib, &max);
+            if (fa.v.getFrameAttributeRange(fa, entry.attr, &min, &max, &read_only) == api.S_OK) {
+                var lo = try variant.toMeta(gpa, self.lib, &min);
+                defer lo.deinit(gpa);
+                var hi = try variant.toMeta(gpa, self.lib, &max);
+                defer hi.deinit(gpa);
+                try text.print(gpa, "'{s}' must be between {f} and {f} for this clip", .{ entry.name, lo, hi });
+            }
+        }
+        if (text.items.len == 0) try text.print(gpa, "the SDK rejected '{s}'", .{entry.name});
+        return text.toOwnedSlice(gpa);
+    }
+
+    fn collectClipInfo(self: *Decoder, opts: OpenOptions, err_detail: *?[]u8) OpenError!void {
         const gpa = self.gpa;
         const clip = self.clip;
 
@@ -1022,14 +1074,15 @@ pub const Decoder = struct {
 
         try self.collectLensCorrectionProps();
 
-        // metadata-probe frame 0 for the sensor_rate rational
+        // metadata-probe frame 0 for the sensor_rate rational; it can be a
+        // dropped frame, so a failed read is not an error
         var probe_meta: FrameMeta = .{};
         defer probe_meta.deinit(gpa);
         var sensor: ?[2]f64 = null;
         if (count > 0) {
-            if (self.readFrameMetaOnly(0, &probe_meta)) {
+            if (self.probeFrame(0, &probe_meta, err_detail)) {
                 sensor = probe_meta.sensor_rate;
-            } else |_| {}
+            } else |e| if (e == error.InvalidProcessingAttribute) return error.InvalidProcessingAttribute;
         }
 
         // output dimensions under resolution scale
@@ -1378,7 +1431,9 @@ pub const Decoder = struct {
         };
     }
 
-    fn readFrameMetaOnly(self: *Decoder, n: u64, out: *FrameMeta) DecodeError!void {
+    /// Read frame `n` without decoding it: its metadata, and whether it accepts
+    /// the frame overrides.
+    fn probeFrame(self: *Decoder, n: u64, out: *FrameMeta, err_detail: *?[]u8) (DecodeError || error{InvalidProcessingAttribute})!void {
         var req = Request{
             .decoder = self,
             .gpa = self.gpa,
@@ -1390,8 +1445,10 @@ pub const Decoder = struct {
         };
         try self.submitRead(n, &req);
         req.event.wait();
+        const overrides = if (req.hr == api.S_OK) self.checkFrameOverrides(req.pending.frame.?, err_detail) else {};
         self.finishRequest(&req);
         moveReqMeta(&req, out);
+        try overrides;
         if (req.oom) return error.OutOfMemory;
         if (req.hr != api.S_OK) return error.DecodeFailed;
     }
@@ -1420,7 +1477,11 @@ pub const Decoder = struct {
         out.fail_hr = req.hr;
         if (req.oom) return error.OutOfMemory;
         if (req.hr != api.S_OK) {
-            return if (req.hr == api.E_UNEXPECTED) error.DroppedFrame else error.DecodeFailed;
+            return switch (req.hr) {
+                api.E_UNEXPECTED => error.DroppedFrame,
+                api.E_OUTOFMEMORY => error.OutOfMemory,
+                else => error.DecodeFailed,
+            };
         }
     }
 

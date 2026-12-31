@@ -17,7 +17,7 @@ Layout inside each wheel::
         METADATA      (Python project metadata)
         WHEEL         (wheel format declaration)
         RECORD        (sha256 + size of every file)
-        licenses/LICENSE
+        licenses/     (LICENSE, THIRD_PARTY_NOTICES.md, THIRD_PARTY_LICENSES/)
     vapoursynth/plugins/
         libbrawsource.so | libbrawsource.dylib | brawsource.dll
     vapoursynth_brawsource.libs/...   (BRAW runtime + NOTICE.txt)
@@ -71,7 +71,7 @@ Blackmagic RAW SDK Developer License, clause 1.1(d)
 (https://www.blackmagicdesign.com/developer).
 """
 
-# (release label, plugin binary, runtime dir, platform tag)
+# (release label, plugin binary, runtime dir, main runtime library, platform tag)
 #
 # Platform tags follow PEP 425. Zig cross-compiles the Linux build
 # against glibc 2.17, hence manylinux2014/manylinux_2_17 for the plugin
@@ -80,13 +80,13 @@ Blackmagic RAW SDK Developer License, clause 1.1(d)
 # macOS 14.0 (os_version_min in build.zig).
 PLATFORMS = [
     ("vapoursynth-linux-x86_64", "libbrawsource.so",
-     "linux-x86_64", "manylinux2014_x86_64.manylinux_2_17_x86_64"),
+     "linux-x86_64", "libBlackmagicRawAPI.so", "manylinux2014_x86_64.manylinux_2_17_x86_64"),
     ("vapoursynth-windows-x86_64", "brawsource.dll",
-     "windows-x86_64", "win_amd64"),
+     "windows-x86_64", "BlackmagicRawAPI.dll", "win_amd64"),
     ("vapoursynth-macos-x86_64", "libbrawsource.dylib",
-     "macos-universal", "macosx_14_0_x86_64"),
+     "macos-universal", "BlackmagicRawAPI.framework/BlackmagicRawAPI", "macosx_14_0_x86_64"),
     ("vapoursynth-macos-arm64", "libbrawsource.dylib",
-     "macos-universal", "macosx_14_0_arm64"),
+     "macos-universal", "BlackmagicRawAPI.framework/BlackmagicRawAPI", "macosx_14_0_arm64"),
 ]
 
 # Fixed timestamp for all zip members so two builds of the same inputs
@@ -117,8 +117,23 @@ def _sha256_b64(data: bytes) -> str:
     return "sha256=" + base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
 
 
-def _metadata(version: str) -> str:
+def _license_files() -> list[str]:
+    """Paths relative to the repository, the same as in dist-info/licenses."""
+    texts = sorted(p.name for p in (ROOT / "THIRD_PARTY_LICENSES").iterdir())
+    return ["LICENSE", "THIRD_PARTY_NOTICES.md"] + [f"THIRD_PARTY_LICENSES/{n}" for n in texts]
+
+
+def _license_expression(plat_tag: str) -> str:
+    """Everything inside the wheel, see THIRD_PARTY_NOTICES.md."""
+    ids = ["MIT", "LGPL-2.1-only", "LicenseRef-Blackmagic-RAW-SDK"]
+    if plat_tag.startswith("win"):
+        ids.append("ZPL-2.1")  # mingw-w64
+    return " AND ".join(ids)
+
+
+def _metadata(version: str, plat_tag: str) -> str:
     """Core metadata 2.4; long description from README.md."""
+    license_files = "".join(f"License-File: {f}\n" for f in _license_files())
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     url = "https://github.com/theChaosCoder/vapoursynth-blackmagicraw-source"
     return (
@@ -129,8 +144,8 @@ def _metadata(version: str) -> str:
         "batteries included (bundles the Blackmagic RAW runtime)\n"
         f"Home-page: {url}\n"
         "Author: theChaosCoder\n"
-        "License-Expression: MIT\n"
-        "License-File: LICENSE\n"
+        f"License-Expression: {_license_expression(plat_tag)}\n"
+        f"{license_files}"
         f"Project-URL: Repository, {url}\n"
         f"Project-URL: Issues, {url}/issues\n"
         f"Project-URL: Releases, {url}/releases\n"
@@ -219,14 +234,14 @@ def _check_macos_tag(src: Path, plat_tag: str) -> None:
 
 
 def build_wheel(version: str, label: str, binname: str,
-                runtime: str, plat_tag: str) -> Path:
+                runtime: str, runtime_lib: str, plat_tag: str) -> Path:
     src = RELEASE / label / binname
     if not src.exists():
         raise SystemExit(f"missing artefact: {src}\n  run `zig build release` first.")
     _check_macos_tag(src, plat_tag)
     runtime_dir = RUNTIME / runtime
-    if not runtime_dir.exists():
-        raise SystemExit(f"missing runtime: {runtime_dir}\n  run tools/extract-sdk.sh first.")
+    if not (runtime_dir / runtime_lib).is_file():
+        raise SystemExit(f"missing runtime: {runtime_dir / runtime_lib}\n  run tools/extract-sdk.sh --force first.")
     DIST.mkdir(exist_ok=True)
 
     primary = plat_tag.split(".")[0]
@@ -239,14 +254,10 @@ def build_wheel(version: str, label: str, binname: str,
     entries += _runtime_entries(runtime_dir, libs)
     entries += [
         (f"{libs}/NOTICE.txt", NOTICE.encode("utf-8")),
-        (f"{distinfo}/METADATA", _metadata(version).encode("utf-8")),
+        (f"{distinfo}/METADATA", _metadata(version, plat_tag).encode("utf-8")),
         (f"{distinfo}/WHEEL", _wheel_file(plat_tag).encode("utf-8")),
-        (f"{distinfo}/licenses/LICENSE", (ROOT / "LICENSE").read_bytes()),
-        (f"{distinfo}/licenses/THIRD_PARTY_NOTICES.md",
-         (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes()),
     ]
-    for lic in sorted((ROOT / "THIRD_PARTY_LICENSES").iterdir()):
-        entries.append((f"{distinfo}/licenses/THIRD_PARTY_LICENSES/{lic.name}", lic.read_bytes()))
+    entries += [(f"{distinfo}/licenses/{f}", (ROOT / f).read_bytes()) for f in _license_files()]
     # the SDK's own license + attribution documents belong next to its libs
     sdk_docs = ROOT / "third_party/braw/sdk/Documents"
     for doc in ("License.rtf", "Third Party Licenses.rtf"):
@@ -296,8 +307,8 @@ def main() -> int:
     if DIST.exists():
         for old in DIST.glob(f"{DIST_NAME}-*.whl"):
             old.unlink()
-    for label, binname, runtime, plat_tag in PLATFORMS:
-        wheel = build_wheel(version, label, binname, runtime, plat_tag)
+    for label, binname, runtime, runtime_lib, plat_tag in PLATFORMS:
+        wheel = build_wheel(version, label, binname, runtime, runtime_lib, plat_tag)
         if "manylinux" in plat_tag:
             _audit_linux_wheel(wheel)
     print(f"\n{len(PLATFORMS)} wheels in {DIST.relative_to(ROOT)}/")

@@ -1,5 +1,8 @@
 const std = @import("std");
 
+/// The one place for the version; pyproject.toml must match.
+const version = std.SemanticVersion.parse(@import("build.zig.zon").version) catch unreachable;
+
 fn addVsLib(
     b: *std.Build,
     core_mod: *std.Build.Module,
@@ -13,6 +16,11 @@ fn addVsLib(
         .optimize = optimize,
     });
     mod.addImport("vapoursynth", vs_dep.module("vapoursynth"));
+    const options = b.addOptions();
+    options.addOption(u8, "version_major", version.major);
+    options.addOption(u8, "version_minor", version.minor);
+    options.addOption(u8, "version_patch", version.patch);
+    mod.addOptions("build_options", options);
     mod.addImport("core", core_mod);
     mod.link_libc = true;
     return b.addLibrary(.{ .name = "brawsource", .linkage = .dynamic, .root_module = mod });
@@ -111,9 +119,9 @@ pub fn build(b: *std.Build) void {
     // --- release matrix: all shipped targets, ReleaseFast ---
     // x86_64 ships twice: baseline (SSE2, runs on anything) and -v3 (AVX2 +
     // F16C, CPUs from ~2013) — the pixel copy loops vectorize far better
-    // under v3 (pshufb de-interleave, hardware f32->f16 instead of a libcall
-    // per sample). Intel macOS gets a conservative ivybridge CPU baseline
-    // (AVX + F16C, no AVX2); the OS floor is set separately below.
+    // under v3 (pshufb de-interleave, hardware f32->f16). Intel macOS gets a
+    // conservative ivybridge CPU baseline (AVX + F16C, no AVX2); the OS floor
+    // is set separately below.
     const release_targets = [_]struct { q: std.Target.Query, label: []const u8 }{
         // glibc pinned old for broad distro compatibility (dlopen only)
         .{ .q = .{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu, .glibc_version = .{ .major = 2, .minor = 17, .patch = 0 } }, .label = "release/vapoursynth-linux-x86_64" },

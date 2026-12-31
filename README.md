@@ -7,7 +7,7 @@ Frame-exact random access, audio, frame properties from clip/frame metadata.
 - **VapourSynth**: `braw.Source` + `braw.AudioSource` — Linux x64, Windows x64, macOS (x64/arm64)
 - **AviSynth+**: `BRAWSource` (video + audio track) — Windows x64, AviSynth+ 3.7.1+ (interface V9)
 
-![sample.braw decoded in VS View, frame properties from the clip metadata](doc/brawsource.jpg)
+![sample.braw decoded in VS View, frame properties from the clip metadata](https://raw.githubusercontent.com/theChaosCoder/vapoursynth-blackmagicraw-source/master/doc/brawsource.jpg)
 
 ## Install
 
@@ -59,12 +59,12 @@ Parameters (both frameworks):
 |---|---|
 | `bitdepth` | 8, 16 or 32 (32 = float). Unset = auto: 16-bit, or 32-bit float for Linear gamma. `fp=true` with 16 = half float (VapourSynth only) |
 | `audio` | AviSynth only: attach audio track (default true) |
-| `scale` | decode at 1/2/4/8 resolution |
-| `pipeline` | VapourSynth only: decode on `cpu` (default), `cuda` (NVIDIA, Linux/Windows), `metal` (Apple GPU, macOS) or `opencl` (any OpenCL GPU — the option for AMD/Intel). On Apple Silicon `metal` decodes about 2x faster with a quarter of the CPU time per frame. On an RTX 3080 `cuda` is about 1.8x and `opencl` 1.6x faster at full resolution, 1.2x and 1.1x at half resolution. See `doc/gpu-benchmark.md` |
-| `kelvin, tint, exposure, iso` | per-frame processing overrides |
+| `scale` | decode at 1/2/4/8 resolution. Clips without a 1/8 size (e.g. Cinema Camera 6K) return the 1/4 size for 8 |
+| `pipeline` | VapourSynth only: decode on `cpu` (default), `cuda` (NVIDIA, Linux/Windows), `metal` (Apple GPU, macOS) or `opencl` (any OpenCL GPU — the option for AMD/Intel). On Apple Silicon `metal` decodes about 2x faster with a quarter of the CPU time per frame. On an RTX 3080 `cuda` is about 1.8x and `opencl` 1.6x faster at full resolution, 1.2x and 1.1x at half resolution. See [gpu-benchmark.md](https://github.com/theChaosCoder/vapoursynth-blackmagicraw-source/blob/master/doc/gpu-benchmark.md) |
+| `kelvin, tint, exposure, iso` | processing overrides; invalid values error at open |
 | `gamma, gamut, colorscience` | color science overrides (e.g. `gamma="Rec.709"`); invalid values error at open |
 | `highlightrecovery, gamutcompression` | processing toggles |
-| `allmetaprops` | expose every metadata key as `BRAW_<key>` frame prop |
+| `allmetaprops` | expose the remaining metadata as `BRAW_<key>` frame props, except 3D LUT data |
 | `threads` | CPU decode threads (`SetCPUThreads`); 0 = all hardware threads. Lower it to leave cores free for downstream filters — the BRAW decoder otherwise saturates every core |
 | `libpath` | Blackmagic RAW library file or directory |
 | `lut` | apply the 3D LUT of the clip or sidecar (default true) |
@@ -81,7 +81,9 @@ clips hardly need more memory.
 Frame props: `_DurationNum/Den`, `_AbsoluteTime`, `_Matrix`, `_Range` (AviSynth: `_ColorRange`)
 (+`_Transfer`/`_Primaries` for standard gamma/gamut without 3D LUT), plus
 `BRAWTimecode`, `BRAWISO`, `BRAWWhiteBalanceKelvin/Tint`, `BRAWExposure`,
-camera/clip info as `BRAW*`. Inspect everything with
+camera/clip info as `BRAW*`. These describe the recording and its sidecar, not
+your parameters. Only `_Transfer`, `_Primaries` and the lens props below
+follow the parameters. Inspect everything with
 `braw-probe --frame 0 --list-attrs --all-meta clip.braw` (built by
 `zig build` into `zig-out/bin/`; not part of the release packages).
 
@@ -102,7 +104,8 @@ Zig 0.17.0. The BRAW SDK headers are vendored; the pinned VapourSynth and
 AviSynth bindings are downloaded automatically on the first build.
 
 ```sh
-zig build                  # plugins into zig-out/{vapoursynth,avisynth}, braw-probe into zig-out/bin
+zig build --release=fast   # plugins into zig-out/{vapoursynth,avisynth}, braw-probe into zig-out/bin
+zig build                  # the same as a slow debug build
 zig build test             # unit tests
 zig build release          # all targets, ReleaseFast, into zig-out/release/
 tools/extract-sdk.sh       # unpack SDK/runtime into third_party/ (dev/tests)
@@ -112,9 +115,13 @@ The SDK extractor expects the Blackmagic RAW 6.1 Mac, Linux and Windows
 archives in `SDK-Sources/` and verifies them against `tools/sdk-manifest.sha256`.
 Use `tools/extract-sdk.sh --force` to replace an extracted older SDK.
 
-Development/test environment (Python 3.12+; VapourSynth R81RC1):
+Integration tests (Linux, Python 3.12+, VapourSynth R81RC1). Put the sample
+`Blackmagic_RAW_Note_Suwanchote_Wedding_Portrait.zip` into `Video_samples/`
+first:
 
 ```sh
+tools/extract-sdk.sh --samples
+zig build --release=fast
 uv venv --python 3.13 encode_test/.venv
 uv pip install --python encode_test/.venv/bin/python -r requirements-dev.txt
 tools/build-oracle.sh

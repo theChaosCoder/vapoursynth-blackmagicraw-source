@@ -17,6 +17,9 @@
 - Open clips share one decoder. Scripts with many clips need far less RAM and
   GPU memory. Interleaved full-size clips are about 15 % slower with `cuda`.
 - GPU decoding needs less memory with many threads.
+- Half float on the CPU is about twice as fast in Linux and Windows builds
+  without `-v3`.
+- `allmetaprops` leaves out the 3D LUT data. It took megabytes per frame.
 - Update `vapoursynth-zig` to 5.0.0 and `avisynth-zig` to 0.2.0.
 
 ### Removed
@@ -27,6 +30,11 @@
 - Closing a clip could hang after a failed GPU decode.
 - Skip unusable or outdated Blackmagic RAW libraries and report the reason.
 - Memory leaks per frame and per opened clip.
+- `kelvin`, `tint`, `exposure` and `iso` values a clip does not support fail at
+  open. The error names the valid ones.
+- Report "out of memory" instead of "decode failed" when the SDK runs out.
+- VapourSynth R74+ no longer tries to load the runtime from the release zips as
+  plugins.
 - "Failed to open" errors keep the reason when paths are long.
 - Windows: `BRAWSidecarAttached` was always 0.
 - Windows: find the runtime of Blackmagic RAW Player, Speed Test and SDK.
@@ -34,6 +42,7 @@
 - AviSynth+: accept umlauts in paths of ANSI scripts.
 - AviSynth+ 3.7.4/3.7.5: calls could reach another C plugin.
 - Add missing license notices for Zig, musl and mingw-w64.
+- The wheel metadata names all licenses. Image and link in the README work on PyPI.
 
 ## 0.5.0 — 2026-10-04
 

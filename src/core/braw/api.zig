@@ -41,6 +41,10 @@ pub const E_FAIL: HRESULT = if (is_windows)
     @bitCast(@as(u32, 0x80004005))
 else
     @bitCast(@as(u32, 0x80000008));
+pub const E_OUTOFMEMORY: HRESULT = if (is_windows)
+    @bitCast(@as(u32, 0x8007000E))
+else
+    @bitCast(@as(u32, 0x80000002));
 
 pub inline fn succeeded(hr: HRESULT) bool {
     return hr >= 0;
@@ -542,9 +546,9 @@ pub const IBlackmagicRawFrameProcessingAttributes = extern struct {
         unknown: UnknownVt(),
         getFrameAttribute: *const fn (*Self, FrameProcessingAttribute, *Variant) callconv(.c) HRESULT,
         setFrameAttribute: *const fn (*Self, FrameProcessingAttribute, *Variant) callconv(.c) HRESULT,
-        getFrameAttributeRange: UnusedSlot,
+        getFrameAttributeRange: *const fn (*Self, FrameProcessingAttribute, *Variant, *Variant, *BOOL) callconv(.c) HRESULT,
         getFrameAttributeList: *const fn (*Self, FrameProcessingAttribute, ?[*]Variant, ?*u32, *BOOL) callconv(.c) HRESULT,
-        getISOList: *const fn (*Self, ?[*]u32, ?*u32, *BOOL) callconv(.c) HRESULT,
+        getISOList: UnusedSlot,
     };
 };
 

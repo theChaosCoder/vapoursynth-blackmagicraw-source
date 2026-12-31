@@ -9,8 +9,9 @@ RUNTIME="$REPO/third_party/braw/runtime"
 OUT="$REPO/zig-out/release-zips"
 VER=$(grep -m1 '\.version' "$REPO/build.zig.zon" | sed 's/.*"\(.*\)".*/\1/')
 
-for d in linux-x86_64 windows-x86_64 macos-universal; do
-    [ -e "$RUNTIME/$d" ] || { echo "error: $RUNTIME/$d missing - run tools/extract-sdk.sh first" >&2; exit 1; }
+for f in linux-x86_64/libBlackmagicRawAPI.so windows-x86_64/BlackmagicRawAPI.dll \
+    macos-universal/BlackmagicRawAPI.framework/BlackmagicRawAPI; do
+    [ -f "$RUNTIME/$f" ] || { echo "error: $RUNTIME/$f missing - run tools/extract-sdk.sh --force first" >&2; exit 1; }
 done
 command -v 7z >/dev/null || { echo "error: 7z is required" >&2; exit 1; }
 
@@ -41,6 +42,9 @@ package() { # <label> <deps-dir-name> <runtime-src...>
         cp -r "$src" "$stage/$deps/"
     done
     write_notice "$stage/$deps"
+    # An empty manifest stops VapourSynth R74+ from loading the SDK libraries
+    # as plugins.
+    [[ "$label" != vapoursynth-* ]] || echo "[VapourSynth Manifest V1]" > "$stage/$deps/manifest.vs"
     # SDK license + attribution documents live next to the SDK libraries
     cp "$REPO/third_party/braw/sdk/Documents/License.rtf" \
        "$REPO/third_party/braw/sdk/Documents/Third Party Licenses.rtf" "$stage/$deps/"

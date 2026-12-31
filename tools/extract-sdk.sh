@@ -62,9 +62,11 @@ fix_perms() {
 if [ -d "$OUT/braw" ] && [ "$FORCE" -eq 0 ]; then
     echo "third_party/braw already exists (use --force to re-extract)"
 else
-    fix_perms "$OUT/braw"; fix_perms "$TMP"
-    rm -rf "$OUT/braw" "$TMP"
-    mkdir -p "$TMP"
+    fix_perms "$TMP"
+    rm -rf "$TMP"
+    # Extract into STAGE, so that a failed run leaves no incomplete braw folder.
+    STAGE="$TMP/braw"
+    mkdir -p "$STAGE"
 
     echo "== extracting developer SDK (from Mac package) =="
     (
@@ -85,8 +87,7 @@ else
         fi
     )
     fix_perms "$TMP/pkg/payload"
-    mkdir -p "$OUT/braw"
-    cp -r "$TMP/pkg/payload/Applications/Blackmagic RAW/Blackmagic RAW SDK" "$OUT/braw/sdk"
+    cp -r "$TMP/pkg/payload/Applications/Blackmagic RAW/Blackmagic RAW SDK" "$STAGE/sdk"
 
     echo "== extracting Linux runtime libraries =="
     (
@@ -95,10 +96,10 @@ else
         tar xf "$LINUX_TAR"
         tar xf "Blackmagic RAW/BlackmagicRAW_$SDK_VERSION.tar.gz"
     )
-    mkdir -p "$OUT/braw/runtime"
+    mkdir -p "$STAGE/runtime"
     # SDK 6 installs the API beside the Player rather than at the archive
     # root. These libraries no longer depend on the Player's bundled libc++.
-    cp -r "$TMP/linux/BlackmagicRAW/BlackmagicRAWPlayer/BlackmagicRawAPI" "$OUT/braw/runtime/linux-x86_64"
+    cp -r "$TMP/linux/BlackmagicRAW/BlackmagicRAWPlayer/BlackmagicRawAPI" "$STAGE/runtime/linux-x86_64"
 
     echo "== extracting Windows runtime libraries (from MSI) =="
     # The MSI stores files under their File-table keys; the runtime DLLs of
@@ -112,7 +113,7 @@ else
         # target x86_64, so only extract the x86 runtime.
         7z x -y "../Install Blackmagic RAW $SDK_VERSION x86.msi" >/dev/null 2>&1 || true
     )
-    WIN_OUT="$OUT/braw/runtime/windows-x86_64"
+    WIN_OUT="$STAGE/runtime/windows-x86_64"
     mkdir -p "$WIN_OUT"
     win_component="119C6D62_D037_40CB_9C18_B55829655B28"
     declare -A win_dlls=(
@@ -132,10 +133,12 @@ else
     done
 
     echo "== staging macOS runtime framework (universal x86_64+arm64) =="
-    rm -rf "$OUT/braw/runtime/macos-universal"
-    mkdir -p "$OUT/braw/runtime/macos-universal"
-    cp -r "$OUT/braw/sdk/Mac/Libraries/BlackmagicRawAPI.framework" "$OUT/braw/runtime/macos-universal/"
+    mkdir -p "$STAGE/runtime/macos-universal"
+    cp -r "$STAGE/sdk/Mac/Libraries/BlackmagicRawAPI.framework" "$STAGE/runtime/macos-universal/"
 
+    fix_perms "$OUT/braw"
+    [ ! -e "$OUT/braw" ] || mv "$OUT/braw" "$TMP/old"
+    mv "$STAGE" "$OUT/braw"
     rm -rf "$TMP"
     echo "SDK:     $OUT/braw/sdk"
     echo "Runtime: $OUT/braw/runtime/{linux-x86_64,windows-x86_64,macos-universal}"
@@ -143,6 +146,7 @@ else
 fi
 
 if [ "$SAMPLES" -eq 1 ]; then
+    compgen -G "$REPO/Video_samples/*.zip" >/dev/null || { echo "error: no zips in $REPO/Video_samples" >&2; exit 1; }
     mkdir -p "$OUT/samples"
     for z in "$REPO/Video_samples"/*.zip; do
         echo "== unzipping $(basename "$z") =="

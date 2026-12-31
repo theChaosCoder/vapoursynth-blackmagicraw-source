@@ -80,7 +80,8 @@ pub fn rationalizeFps(clip_rate: f32, sensor: ?[2]f64) Rational {
 }
 
 /// Curated SDK metadata key -> host frame property name.
-/// Everything else is exposed only via `allmetaprops` with a BRAW_ prefix.
+/// Everything else except LUT data is exposed only via `allmetaprops` with a
+/// BRAW_ prefix.
 const KeyMap = struct { key: []const u8, prop: []const u8 };
 
 pub const frame_key_map = [_]KeyMap{
@@ -115,6 +116,13 @@ pub const clip_key_map = [_]KeyMap{
     .{ .key = "viewing_bmdgen", .prop = "BRAWColorScienceGen" },
     .{ .key = "date_recorded", .prop = "BRAWDateRecorded" },
 };
+
+/// The data of a 3D LUT has hundreds of thousands of values. As a frame prop
+/// it would take megabytes per frame, so even `allmetaprops` leaves it out.
+pub fn isLutData(key: []const u8) bool {
+    return std.mem.eql(u8, key, "post_3dlut_embedded_data") or
+        std.mem.eql(u8, key, "post_3dlut_sidecar_data");
+}
 
 pub fn framePropName(key: []const u8) ?[]const u8 {
     for (frame_key_map) |m| {
@@ -178,6 +186,7 @@ pub const PropList = struct {
 
     pub fn append(self: *PropList, gpa: std.mem.Allocator, name: []const u8, value: variant.MetaValue) !void {
         const n = try gpa.dupeSentinel(u8, name, 0);
+        errdefer gpa.free(n);
         try self.items.append(gpa, .{ .name = n, .value = value });
     }
 
